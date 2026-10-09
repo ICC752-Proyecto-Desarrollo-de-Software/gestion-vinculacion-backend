@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
-from app.auth.services.firebase_service import initialize_firebase
+from app.auth.services.auth_service import initialize_firebase
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

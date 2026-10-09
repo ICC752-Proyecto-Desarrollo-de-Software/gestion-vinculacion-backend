@@ -3,6 +3,12 @@ from enum import Enum
 from typing import Optional
 from pydantic import BaseModel
 
+class FirebaseUserSchema(BaseModel):
+    """
+    Esquema que representa la información del usuario obtenida desde Firebase.
+    """
+    uid: str
+    email: str
 
 class RoleEnum(str, Enum):
     """Roles disponibles en el sistema según los requerimientos del proyecto."""
