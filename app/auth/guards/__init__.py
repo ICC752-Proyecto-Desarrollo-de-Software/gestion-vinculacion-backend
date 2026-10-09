@@ -1,11 +1,11 @@
-from app.auth.guards.coordinator_guard import require_coordinator
-from app.auth.guards.student_staff_guard import (
-    require_approved_student_staff,
-    require_student_staff,
+from app.auth.guards.auth_guard import (
+    auth_guard,
+    coordinator_guard,
+    student_staff_guard,
 )
 
 __all__ = [
-    "require_coordinator",
-    "require_student_staff",
-    "require_approved_student_staff",
+    "auth_guard",
+    "coordinator_guard",
+    "student_staff_guard",
 ]

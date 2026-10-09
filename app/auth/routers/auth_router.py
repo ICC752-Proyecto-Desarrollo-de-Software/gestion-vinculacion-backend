@@ -1,4 +1,6 @@
-from fastapi import APIRouter, status
+from fastapi import Depends, APIRouter, status
+from app.auth.guards.auth_guard import auth_guard
+from app.auth.schemas.auth_schema import FirebaseUserSchema, UserResponse, StudentProfileCreate
 
 router = APIRouter(
     prefix="/auth",
@@ -14,11 +16,18 @@ async def auth_status():
     """Ruta básica para comprobar que el router de autenticación está operativo."""
     return "El módulo de autenticación está funcionando correctamente."
 
-
 @router.get(
-    "/staff/role",
+    "/me",
     status_code=status.HTTP_200_OK,
-    summary="Obtener el rol del personal",
+    summary="Obtener la información del usuario autenticado",
 )
-async def get_staff_role():
+async def get_authenticated_user_info(user: FirebaseUserSchema = Depends(auth_guard)) -> UserResponse:
+    pass
+
+@router.post(
+    "/student/profile",
+    status_code=status.HTTP_201_CREATED,
+    summary="Registrar el perfil del laborante",
+)
+async def create_student_profile(profile_data: StudentProfileCreate, user: FirebaseUserSchema = Depends(auth_guard)) -> UserResponse:
     pass
