@@ -1,10 +1,11 @@
 from fastapi import Depends, APIRouter, status
-from app.auth.guards.auth_guard import auth_guard
+from app.auth.guards.auth_guard import auth_guard, coordinator_guard
 from app.auth.schemas.auth_schema import (
     FirebaseUserSchema,
     RoleEnum,
     StudentProfileCreate,
     StudentStatusEnum,
+    StudentStatusUpdate,
     UserResponse,
 )
 from app.auth.services.user_service import get_role_by_email
@@ -82,4 +83,31 @@ async def create_student_profile(
         name=profile_data.full_name,
         role=RoleEnum.STUDENT_STAFF,
         status=StudentStatusEnum.PENDING,
+    )
+
+@router.patch(
+    "/student/{student_id}/status",
+    status_code=status.HTTP_200_OK,
+    summary="Actualizar el estado de la cuenta de un laborante (Solo Coordinador)",
+)
+async def update_student_status(
+    student_id: str,
+    status_data: StudentStatusUpdate,
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+) -> UserResponse:
+    """
+    Permite a un coordinador aprobar o rechazar la cuenta de un estudiante laborante.
+
+    Nota: Opera como placeholder mientras la Célula 1 finaliza los modelos de base de datos.
+    """
+    # Placeholder mientras se conecta la BD:
+    # student = db.query(User).filter(User.uid == student_id).first()
+    # student.status = status_data.status
+    # db.commit()
+    return UserResponse(
+        uid=student_id,
+        email=f"laborante.{student_id[:6]}@ufromail.cl",
+        name="Estudiante Laborante",
+        role=RoleEnum.STUDENT_STAFF,
+        status=status_data.status,
     )
