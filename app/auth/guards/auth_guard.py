@@ -36,7 +36,8 @@ async def auth_guard(credentials: HTTPAuthorizationCredentials = Depends(securit
 
     firebase_user = FirebaseUserSchema(
         uid=decoded_token.get("uid"),
-        email=decoded_token.get("email")
+        email=decoded_token.get("email"),
+        name=decoded_token.get("name"),
     )
 
     return firebase_user

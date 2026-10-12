@@ -6,11 +6,15 @@ class Settings(BaseSettings):
 
     # Proyecto
     PROJECT_NAME: str = "Gestión Vinculación Backend"
+    PROJECT_PORT: int = 8000
     
     # Firebase
     FIREBASE_CREDENTIALS_PATH: str
     
     # DATABASE_URL: str
+
+    COORDINATOR_VALID_EMAIL: str ="@ufrontera.cl"
+    STUDENT_STAFF_VALID_EMAIL: str = "@ufromail.cl"
 
     model_config = SettingsConfigDict(
         env_file=".env",

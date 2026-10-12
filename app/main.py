@@ -3,6 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from app.auth.services.auth_service import initialize_firebase
 from app.auth.routers.auth_router import router as auth_router
+from app.core.config import settings
+import uvicorn
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -36,4 +38,5 @@ def main():
 
 
 if __name__ == "__main__":
+    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.PROJECT_PORT, reload=True)
     main()

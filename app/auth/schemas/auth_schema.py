@@ -9,6 +9,7 @@ class FirebaseUserSchema(BaseModel):
     """
     uid: str
     email: str
+    name: Optional[str] = None
 
 class RoleEnum(str, Enum):
     """Roles disponibles en el sistema según los requerimientos del proyecto."""
@@ -35,7 +36,6 @@ class UserResponse(BaseModel):
     Esquema devuelto por GET /api/auth/me tras validar el token de Firebase.
     Indica la identidad, el rol asignado y el estado actual de la cuenta.
     """
-    uid: str
     email: str
     name: Optional[str] = None
     role: RoleEnum
