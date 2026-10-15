@@ -6,9 +6,10 @@ automática de actividades programadas.
 
 import os
 from datetime import datetime
+from typing import Any
 
 from google.oauth2 import service_account
-from googleapiclient.discovery import Resource, build
+from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from loguru import logger
 
@@ -30,7 +31,7 @@ class CalendarService:
     """Clase de servicio para gestionar operaciones sobre Google Calendar API."""
 
     def __init__(self) -> None:
-        self._service: Resource | None = None
+        self._service: Any = None
 
     def _resolve_credentials_path(self) -> str | None:
         """Determina la ruta del archivo de credenciales de Google Service Account.
@@ -53,11 +54,11 @@ class CalendarService:
 
         return None
 
-    def get_client(self) -> Resource:
+    def get_client(self) -> Any:
         """Inicializa o retorna el cliente de Google Calendar como singleton.
 
         Returns:
-            Resource: Instancia del recurso de la API de Google Calendar v3.
+            Any: Instancia del recurso de la API de Google Calendar v3.
 
         Raises:
             RuntimeError: Si no se configuran credenciales válidas o el archivo no existe.
@@ -95,14 +96,16 @@ class CalendarService:
         """Determina el identificador de calendario a utilizar."""
         return calendar_id or settings.GOOGLE_CALENDAR_ID or "primary"
 
-    def _parse_event_datetime(self, date_dict: dict) -> datetime:
+    def _parse_event_datetime(self, date_dict: dict[str, Any]) -> datetime:
         """Convierte una estructura de fecha/hora de Google Calendar a un objeto datetime."""
         date_str = date_dict.get("dateTime") or date_dict.get("date")
         if not date_str:
             return datetime.now()
         return datetime.fromisoformat(date_str)
 
-    def _format_event_response(self, raw_event: dict) -> CalendarEventResponse:
+    def _format_event_response(
+        self, raw_event: dict[str, Any]
+    ) -> CalendarEventResponse:
         """Transforma la respuesta cruda de Google Calendar al esquema Pydantic CalendarEventResponse."""
         attendees = [
             item.get("email")
@@ -161,7 +164,7 @@ class CalendarService:
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
 
-        params: dict = {
+        params: dict[str, Any] = {
             "calendarId": target_calendar,
             "maxResults": max_results,
             "singleEvents": True,
@@ -234,7 +237,7 @@ class CalendarService:
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
 
-        body = {
+        body: dict[str, Any] = {
             "summary": event_data.summary,
             "description": event_data.description,
             "location": event_data.location,
@@ -270,9 +273,8 @@ class CalendarService:
                 body.pop("attendees", None)
                 if event_data.attendees:
                     attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
-                    body["description"] = (
-                        body.get("description") or ""
-                    ) + attendees_note
+                    current_desc = str(body.get("description") or "")
+                    body["description"] = f"{current_desc}{attendees_note}"
 
                 try:
                     created_event = (
@@ -334,7 +336,7 @@ class CalendarService:
                 f"Evento no encontrado en Google Calendar: {exc.reason}"
             ) from exc
 
-        patch_body: dict = {}
+        patch_body: dict[str, Any] = {}
         if event_data.summary is not None:
             patch_body["summary"] = event_data.summary
         if event_data.description is not None:
@@ -384,9 +386,8 @@ class CalendarService:
                 patch_body.pop("attendees", None)
                 if event_data.attendees:
                     attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
-                    patch_body["description"] = (
-                        patch_body.get("description") or ""
-                    ) + attendees_note
+                    current_desc = str(patch_body.get("description") or "")
+                    patch_body["description"] = f"{current_desc}{attendees_note}"
 
                 try:
                     updated_event = (
