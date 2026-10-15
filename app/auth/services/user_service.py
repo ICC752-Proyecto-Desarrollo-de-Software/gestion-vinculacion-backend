@@ -6,6 +6,7 @@ de usuarios del sistema.
 from app.auth.schemas import RoleEnum
 from app.core.config import settings
 
+
 def get_role_by_email(email: str) -> RoleEnum:
     """Obtiene el rol asignado a un usuario a partir de su correo electrónico.
 
@@ -32,6 +33,7 @@ def get_role_by_email(email: str) -> RoleEnum:
 
     return None
 
+
 def student_staff_exist(email: str) -> bool:
     """Verifica si un usuario con el correo electrónico proporcionado existe en la base de datos.
 
@@ -47,6 +49,7 @@ def student_staff_exist(email: str) -> bool:
     """
     return True
 
+
 def create_student_staff(email: str) -> None:
     """Crea un nuevo registro inicial de usuario en la base de datos.
 
@@ -57,4 +60,3 @@ def create_student_staff(email: str) -> None:
     Args:
         email (str): Dirección de correo electrónico del usuario a crear.
     """
-    pass

@@ -1,0 +1,459 @@
+"""Servicio de integración con la API REST de Google Calendar.
+Permite autenticarse mediante cuenta de servicio (Google Service Account)
+y realizar operaciones CRUD sobre eventos de calendario para la sincronización
+automática de actividades programadas.
+"""
+
+import os
+from datetime import datetime
+
+from google.oauth2 import service_account
+from googleapiclient.discovery import Resource, build
+from googleapiclient.errors import HttpError
+from loguru import logger
+
+from app.core.config import settings
+from app.shared.calendar.calendar_schema import (
+    CalendarEventCreate,
+    CalendarEventListResponse,
+    CalendarEventResponse,
+    CalendarEventUpdate,
+)
+
+CALENDAR_SCOPES = [
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/calendar.events",
+]
+
+
+class CalendarService:
+    """Clase de servicio para gestionar operaciones sobre Google Calendar API."""
+
+    def __init__(self) -> None:
+        self._service: Resource | None = None
+
+    def _resolve_credentials_path(self) -> str | None:
+        """Determina la ruta del archivo de credenciales de Google Service Account.
+
+        Prioriza GOOGLE_CALENDAR_CREDENTIALS_PATH si está definida; en caso
+        contrario, recurre a FIREBASE_CREDENTIALS_PATH si existe.
+
+        Returns:
+            str | None: Ruta válida al archivo de credenciales, o None si no se encuentra.
+        """
+        if settings.GOOGLE_CALENDAR_CREDENTIALS_PATH and os.path.exists(
+            settings.GOOGLE_CALENDAR_CREDENTIALS_PATH
+        ):
+            return settings.GOOGLE_CALENDAR_CREDENTIALS_PATH
+
+        if settings.FIREBASE_CREDENTIALS_PATH and os.path.exists(
+            settings.FIREBASE_CREDENTIALS_PATH
+        ):
+            return settings.FIREBASE_CREDENTIALS_PATH
+
+        return None
+
+    def get_client(self) -> Resource:
+        """Inicializa o retorna el cliente de Google Calendar como singleton.
+
+        Returns:
+            Resource: Instancia del recurso de la API de Google Calendar v3.
+
+        Raises:
+            RuntimeError: Si no se configuran credenciales válidas o el archivo no existe.
+        """
+        if self._service is not None:
+            return self._service
+
+        cred_path = self._resolve_credentials_path()
+        if not cred_path:
+            logger.error(
+                "No se encontraron credenciales válidas de Google Service Account para Google Calendar."
+            )
+            raise RuntimeError(
+                "Credenciales de Google Calendar no configuradas o archivo inexistente."
+            )
+
+        try:
+            credentials = service_account.Credentials.from_service_account_file(
+                cred_path,
+                scopes=CALENDAR_SCOPES,
+            )
+            self._service = build(
+                "calendar",
+                "v3",
+                credentials=credentials,
+                cache_discovery=False,
+            )
+            logger.info("Cliente de Google Calendar API inicializado exitosamente.")
+            return self._service
+        except Exception as exc:
+            logger.error(f"Error al inicializar el cliente de Google Calendar: {exc}")
+            raise RuntimeError("Fallo al conectar con Google Calendar API.") from exc
+
+    def _get_calendar_id(self, calendar_id: str | None = None) -> str:
+        """Determina el identificador de calendario a utilizar."""
+        return calendar_id or settings.GOOGLE_CALENDAR_ID or "primary"
+
+    def _parse_event_datetime(self, date_dict: dict) -> datetime:
+        """Convierte una estructura de fecha/hora de Google Calendar a un objeto datetime."""
+        date_str = date_dict.get("dateTime") or date_dict.get("date")
+        if not date_str:
+            return datetime.now()
+        return datetime.fromisoformat(date_str)
+
+    def _format_event_response(self, raw_event: dict) -> CalendarEventResponse:
+        """Transforma la respuesta cruda de Google Calendar al esquema Pydantic CalendarEventResponse."""
+        attendees = [
+            item.get("email")
+            for item in raw_event.get("attendees", [])
+            if item.get("email")
+        ]
+
+        start_dt = self._parse_event_datetime(raw_event.get("start", {}))
+        end_dt = self._parse_event_datetime(raw_event.get("end", {}))
+
+        created_str = raw_event.get("created")
+        created_at = datetime.fromisoformat(created_str) if created_str else None
+
+        updated_str = raw_event.get("updated")
+        updated_at = datetime.fromisoformat(updated_str) if updated_str else None
+
+        time_zone = (
+            raw_event.get("start", {}).get("timeZone")
+            or raw_event.get("end", {}).get("timeZone")
+            or "America/Santiago"
+        )
+
+        return CalendarEventResponse(
+            id=raw_event["id"],
+            summary=raw_event.get("summary", ""),
+            description=raw_event.get("description"),
+            location=raw_event.get("location"),
+            start_time=start_dt,
+            end_time=end_dt,
+            attendees=attendees,
+            time_zone=time_zone,
+            html_link=raw_event.get("htmlLink"),
+            status=raw_event.get("status", "confirmed"),
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+
+    def list_events(
+        self,
+        calendar_id: str | None = None,
+        time_min: datetime | None = None,
+        time_max: datetime | None = None,
+        max_results: int = 50,
+    ) -> CalendarEventListResponse:
+        """Consulta y lista los eventos agendados en Google Calendar.
+
+        Args:
+            calendar_id: ID del calendario (opcional, por defecto 'primary' o configurado).
+            time_min: Fecha/hora mínima de inicio (RFC3339).
+            time_max: Fecha/hora máxima de término (RFC3339).
+            max_results: Número máximo de resultados a retornar.
+
+        Returns:
+            CalendarEventListResponse: Lista estructurada con los eventos obtenidos.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+
+        params: dict = {
+            "calendarId": target_calendar,
+            "maxResults": max_results,
+            "singleEvents": True,
+            "orderBy": "startTime",
+        }
+
+        if time_min:
+            params["timeMin"] = time_min.isoformat()
+        if time_max:
+            params["timeMax"] = time_max.isoformat()
+
+        try:
+            events_result = client.events().list(**params).execute()
+            items = events_result.get("items", [])
+            parsed_items = [self._format_event_response(e) for e in items]
+            return CalendarEventListResponse(
+                items=parsed_items,
+                total_count=len(parsed_items),
+            )
+        except HttpError as exc:
+            logger.error(f"Error de Google Calendar API al listar eventos: {exc}")
+            raise RuntimeError(
+                f"Error al consultar Google Calendar: {exc.reason}"
+            ) from exc
+
+    def get_event(
+        self,
+        event_id: str,
+        calendar_id: str | None = None,
+    ) -> CalendarEventResponse:
+        """Obtiene el detalle de un evento específico por su ID.
+
+        Args:
+            event_id: Identificador único del evento en Google Calendar.
+            calendar_id: ID del calendario objetivo.
+
+        Returns:
+            CalendarEventResponse: Detalle estructurado del evento.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+
+        try:
+            raw_event = (
+                client.events()
+                .get(calendarId=target_calendar, eventId=event_id)
+                .execute()
+            )
+            return self._format_event_response(raw_event)
+        except HttpError as exc:
+            logger.error(f"Error al obtener el evento {event_id}: {exc}")
+            raise RuntimeError(
+                f"Error al obtener evento de calendario: {exc.reason}"
+            ) from exc
+
+    def create_event(
+        self,
+        event_data: CalendarEventCreate,
+        calendar_id: str | None = None,
+    ) -> CalendarEventResponse:
+        """Crea un nuevo evento en Google Calendar asociado a una actividad programada.
+
+        Args:
+            event_data: Esquema con los datos requeridos para la actividad.
+            calendar_id: ID del calendario destino.
+
+        Returns:
+            CalendarEventResponse: Evento creado con ID y enlace directo.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+
+        body = {
+            "summary": event_data.summary,
+            "description": event_data.description,
+            "location": event_data.location,
+            "start": {
+                "dateTime": event_data.start_time.isoformat(),
+                "timeZone": event_data.time_zone,
+            },
+            "end": {
+                "dateTime": event_data.end_time.isoformat(),
+                "timeZone": event_data.time_zone,
+            },
+            "attendees": [{"email": email} for email in event_data.attendees],
+        }
+
+        try:
+            created_event = (
+                client.events()
+                .insert(
+                    calendarId=target_calendar,
+                    body=body,
+                    sendUpdates="all" if event_data.attendees else "none",
+                )
+                .execute()
+            )
+        except HttpError as exc:
+            # Fallback en caso de que la cuenta de servicio no cuente con Domain-Wide Delegation
+            if "forbiddenForServiceAccounts" in str(
+                exc
+            ) or "cannot invite attendees" in str(exc):
+                logger.warning(
+                    "Service Account sin Domain-Wide Delegation: registrando participantes en la descripción."
+                )
+                body.pop("attendees", None)
+                if event_data.attendees:
+                    attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
+                    body["description"] = (
+                        body.get("description") or ""
+                    ) + attendees_note
+
+                try:
+                    created_event = (
+                        client.events()
+                        .insert(
+                            calendarId=target_calendar,
+                            body=body,
+                            sendUpdates="none",
+                        )
+                        .execute()
+                    )
+                except HttpError as retry_exc:
+                    logger.error(
+                        f"Error al crear evento en Google Calendar tras fallback: {retry_exc}"
+                    )
+                    raise RuntimeError(
+                        f"Error al crear evento en Google Calendar: {retry_exc.reason}"
+                    ) from retry_exc
+            else:
+                logger.error(f"Error al crear evento en Google Calendar: {exc}")
+                raise RuntimeError(
+                    f"Error al crear evento en Google Calendar: {exc.reason}"
+                ) from exc
+
+        logger.info(
+            f"Evento creado exitosamente en Google Calendar con ID: {created_event.get('id')}"
+        )
+        return self._format_event_response(created_event)
+
+    def update_event(
+        self,
+        event_id: str,
+        event_data: CalendarEventUpdate,
+        calendar_id: str | None = None,
+    ) -> CalendarEventResponse:
+        """Actualiza parcialmente los datos de un evento en Google Calendar.
+
+        Args:
+            event_id: ID del evento a modificar.
+            event_data: Campos a actualizar (fecha, hora, lugar, asistentes).
+            calendar_id: ID del calendario destino.
+
+        Returns:
+            CalendarEventResponse: Evento modificado.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+
+        # Primero obtenemos el evento existente para actualizar solo los campos provistos
+        try:
+            existing = (
+                client.events()
+                .get(calendarId=target_calendar, eventId=event_id)
+                .execute()
+            )
+        except HttpError as exc:
+            logger.error(f"No se encontró el evento {event_id} para actualizar: {exc}")
+            raise RuntimeError(
+                f"Evento no encontrado en Google Calendar: {exc.reason}"
+            ) from exc
+
+        patch_body: dict = {}
+        if event_data.summary is not None:
+            patch_body["summary"] = event_data.summary
+        if event_data.description is not None:
+            patch_body["description"] = event_data.description
+        if event_data.location is not None:
+            patch_body["location"] = event_data.location
+
+        time_zone = (
+            event_data.time_zone
+            or existing.get("start", {}).get("timeZone")
+            or "America/Santiago"
+        )
+
+        if event_data.start_time is not None:
+            patch_body["start"] = {
+                "dateTime": event_data.start_time.isoformat(),
+                "timeZone": time_zone,
+            }
+        if event_data.end_time is not None:
+            patch_body["end"] = {
+                "dateTime": event_data.end_time.isoformat(),
+                "timeZone": time_zone,
+            }
+        if event_data.attendees is not None:
+            patch_body["attendees"] = [
+                {"email": email} for email in event_data.attendees
+            ]
+
+        try:
+            updated_event = (
+                client.events()
+                .patch(
+                    calendarId=target_calendar,
+                    eventId=event_id,
+                    body=patch_body,
+                    sendUpdates="all" if event_data.attendees else "none",
+                )
+                .execute()
+            )
+        except HttpError as exc:
+            if "forbiddenForServiceAccounts" in str(
+                exc
+            ) or "cannot invite attendees" in str(exc):
+                logger.warning(
+                    "Service Account sin Domain-Wide Delegation: actualizando participantes en descripción."
+                )
+                patch_body.pop("attendees", None)
+                if event_data.attendees:
+                    attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
+                    patch_body["description"] = (
+                        patch_body.get("description") or ""
+                    ) + attendees_note
+
+                try:
+                    updated_event = (
+                        client.events()
+                        .patch(
+                            calendarId=target_calendar,
+                            eventId=event_id,
+                            body=patch_body,
+                            sendUpdates="none",
+                        )
+                        .execute()
+                    )
+                except HttpError as retry_exc:
+                    logger.error(
+                        f"Error al actualizar evento {event_id} tras fallback: {retry_exc}"
+                    )
+                    raise RuntimeError(
+                        f"Error al actualizar evento en Google Calendar: {retry_exc.reason}"
+                    ) from retry_exc
+            else:
+                logger.error(
+                    f"Error al actualizar evento {event_id} en Google Calendar: {exc}"
+                )
+                raise RuntimeError(
+                    f"Error al actualizar evento en Google Calendar: {exc.reason}"
+                ) from exc
+
+        logger.info(f"Evento {event_id} actualizado exitosamente en Google Calendar.")
+        return self._format_event_response(updated_event)
+
+    def delete_event(
+        self,
+        event_id: str,
+        calendar_id: str | None = None,
+    ) -> bool:
+        """Elimina o cancela un evento en Google Calendar.
+
+        Args:
+            event_id: Identificador único del evento a eliminar.
+            calendar_id: ID del calendario destino.
+
+        Returns:
+            bool: True si la eliminación fue exitosa.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+
+        try:
+            client.events().delete(
+                calendarId=target_calendar,
+                eventId=event_id,
+                sendUpdates="all",
+            ).execute()
+            logger.info(f"Evento {event_id} eliminado exitosamente de Google Calendar.")
+            return True
+        except HttpError as exc:
+            logger.error(
+                f"Error al eliminar evento {event_id} en Google Calendar: {exc}"
+            )
+            raise RuntimeError(
+                f"Error al eliminar evento de Google Calendar: {exc.reason}"
+            ) from exc
+
+
+_service_instance = CalendarService()
+
+
+def get_calendar_service() -> CalendarService:
+    """Proveedor singleton de la instancia de CalendarService para inyección de dependencias."""
+    return _service_instance

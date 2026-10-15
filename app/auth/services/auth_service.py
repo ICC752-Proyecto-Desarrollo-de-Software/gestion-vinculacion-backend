@@ -5,10 +5,12 @@ del usuario.
 """
 
 import firebase_admin
-from firebase_admin import credentials, auth
+from firebase_admin import auth, credentials
 from firebase_admin.exceptions import FirebaseError
 from loguru import logger
+
 from app.core.config import settings
+
 
 def initialize_firebase():
     """Inicializa la conexión con Firebase Admin SDK como instancia singleton.
@@ -28,6 +30,7 @@ def initialize_firebase():
             firebase_admin.initialize_app()
             logger.info("Inicialización de Firebase sin credenciales específicadas.")
 
+
 def verify_firebase_token(token: str) -> dict | None:
     """Valida un ID token contra Firebase Authentication y comprueba su revocación.
     Verifica la firma, vigencia y estado de revocación del token JWT proporcionado
@@ -44,8 +47,12 @@ def verify_firebase_token(token: str) -> dict | None:
     try:
         decoded_token = auth.verify_id_token(token, check_revoked=True)
         return decoded_token
-    
-    except (auth.InvalidIdTokenError, auth.ExpiredIdTokenError, auth.RevokedIdTokenError) as e:
+
+    except (
+        auth.InvalidIdTokenError,
+        auth.ExpiredIdTokenError,
+        auth.RevokedIdTokenError,
+    ) as e:
         logger.error(f"Token no válido o revocado: {e}")
         return None
 
