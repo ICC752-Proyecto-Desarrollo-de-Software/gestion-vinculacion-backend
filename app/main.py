@@ -1,11 +1,13 @@
+from contextlib import asynccontextmanager
+
+import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from contextlib import asynccontextmanager
+
+from app import models  # noqa: F401  # registra todos los modelos ORM en Base.metadata
+from app.api.router import api_router
 from app.auth.services.auth_service import initialize_firebase
-from app.auth.routers.auth_router import router as auth_router
 from app.core.config import settings
-from app import models
-import uvicorn
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -32,7 +34,7 @@ async def health_check():
     """Endpoint de healthcheck. Devuelve 200 OK si el backend está listo."""
     return {"status": "ok", "service": "backend"}
 
-app.include_router(auth_router)
+app.include_router(api_router)
 
 def main():
     print("Hello from gestion-vinculacion-backend!")
