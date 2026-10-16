@@ -38,11 +38,18 @@ services:
       PROJECT_PORT: ${PROJECT_PORT:-8000}
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432
+      FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase_credentials
+    secrets:
+      - firebase_credentials
     ports:
       - "${PROJECT_PORT:-8000}:${PROJECT_PORT:-8000}"
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+secrets:
+  firebase_credentials:
+    file: ./firebase-adminsdk.json
 
 volumes:
   pgdata:
