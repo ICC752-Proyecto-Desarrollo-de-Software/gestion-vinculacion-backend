@@ -4,6 +4,7 @@ Permite sincronizar y agendar automáticamente actividades y eventos de vinculac
 en calendarios institucionales de Google Calendar mediante Google Service Account.
 """
 
+from app.shared.calendar.routers.calendar_router import router as calendar_router
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventBase,
     CalendarEventCreate,
@@ -23,5 +24,6 @@ __all__ = [
     "CalendarEventResponse",
     "CalendarEventUpdate",
     "CalendarService",
+    "calendar_router",
     "get_calendar_service",
 ]
