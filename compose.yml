@@ -17,5 +17,32 @@ services:
       retries: 3
       start_period: 10s
 
+  migrate:
+    build: .
+    image: gestion-vinculacion-backend
+    command: ["alembic", "upgrade", "head"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    image: gestion-vinculacion-backend
+    container_name: gestion-vinculacion-backend
+    env_file: .env
+    environment:
+      PROJECT_PORT: ${PROJECT_PORT:-8000}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+    ports:
+      - "${PROJECT_PORT:-8000}:${PROJECT_PORT:-8000}"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
