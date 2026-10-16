@@ -117,7 +117,7 @@ async def get_event(
 )
 async def create_event(
     event_data: CalendarEventCreate,
-    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    coordinator: FirebaseUserSchema = Depends(auth_guard),
     service: CalendarService = Depends(get_calendar_service),
 ) -> CalendarEventResponse:
     """Registra una actividad en el calendario de Google Calendar y opcionalmente
@@ -148,7 +148,7 @@ async def create_event(
 async def update_event(
     event_id: str,
     event_data: CalendarEventUpdate,
-    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    coordinator: FirebaseUserSchema = Depends(auth_guard),
     service: CalendarService = Depends(get_calendar_service),
 ) -> CalendarEventResponse:
     """Modifica fecha, horario, ubicación o asistentes de una actividad programada.
@@ -183,7 +183,7 @@ async def update_event(
 )
 async def delete_event(
     event_id: str,
-    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    coordinator: FirebaseUserSchema = Depends(auth_guard),
     service: CalendarService = Depends(get_calendar_service),
 ) -> dict:
     """Cancela y elimina un evento de Google Calendar.
