@@ -1,4 +1,5 @@
 from fastapi import Depends, APIRouter, status
+
 from app.auth.guards.auth_guard import auth_guard, coordinator_guard, student_staff_guard
 from app.auth.schemas.auth_schema import (
     FirebaseUserSchema,

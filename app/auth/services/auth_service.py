@@ -8,6 +8,7 @@ import firebase_admin
 from firebase_admin import credentials, auth
 from firebase_admin.exceptions import FirebaseError
 from loguru import logger
+
 from app.core.config import settings
 
 def initialize_firebase():
