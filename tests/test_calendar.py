@@ -1,23 +1,19 @@
-"""Pruebas unitarias para el módulo de Google Calendar.
-Valida schemas de eventos, servicio de sincronización y endpoints REST.
+"""Pruebas unitarias para el servicio compartido de Google Calendar (app/shared/calendar).
+
+Valida schemas de eventos, parsing de fechas y operaciones CRUD del servicio.
 """
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.auth.guards.auth_guard import auth_guard, coordinator_guard
-from app.auth.schemas.auth_schema import FirebaseUserSchema
-from app.main import app
 from app.shared.calendar import (
     CalendarEventCreate,
     CalendarEventListResponse,
     CalendarEventResponse,
     CalendarEventUpdate,
     CalendarService,
-    get_calendar_service,
 )
 
 
@@ -36,23 +32,6 @@ def sample_event_data():
     )
 
 
-@pytest.fixture
-def mock_coordinator_user():
-    """Simula un usuario autenticado con rol de Coordinador."""
-    return FirebaseUserSchema(
-        uid="coord-123",
-        email="coordinador@ufrontera.cl",
-        name="Coordinador de Vinculación",
-    )
-
-
-@pytest.fixture
-def mock_calendar_service():
-    """Crea un mock del CalendarService."""
-    service = MagicMock(spec=CalendarService)
-    return service
-
-
 def test_calendar_schema_validation(sample_event_data):
     """Valida que los schemas Pydantic procesen correctamente los campos del evento."""
     assert sample_event_data.summary == "Taller Vocacional - Liceo Pablo Neruda"
@@ -69,91 +48,6 @@ def test_calendar_schema_update():
     assert update.summary == "Nombre Modificado"
     assert update.location == "Nueva Ubicación"
     assert update.description is None
-
-
-def test_calendar_status_endpoint():
-    """Verifica que el endpoint /calendar/status responda adecuadamente."""
-    client = TestClient(app)
-    response = client.get("/calendar/status")
-    assert response.status_code == 200
-    json_data = response.json()
-    assert "status" in json_data
-    assert json_data["status"] in ["ok", "degraded"]
-
-
-def test_create_event_endpoint_with_coordinator(
-    sample_event_data, mock_coordinator_user, mock_calendar_service
-):
-    """Verifica que un coordinador pueda crear un evento en el endpoint /calendar/events."""
-    mock_event_response = CalendarEventResponse(
-        id="google-event-id-999",
-        summary=sample_event_data.summary,
-        description=sample_event_data.description,
-        location=sample_event_data.location,
-        start_time=sample_event_data.start_time,
-        end_time=sample_event_data.end_time,
-        attendees=sample_event_data.attendees,
-        time_zone=sample_event_data.time_zone,
-        html_link="https://calendar.google.com/event?eid=google-event-id-999",
-        status="confirmed",
-    )
-    mock_calendar_service.create_event.return_value = mock_event_response
-
-    app.dependency_overrides[coordinator_guard] = lambda: mock_coordinator_user
-    app.dependency_overrides[get_calendar_service] = lambda: mock_calendar_service
-
-    client = TestClient(app)
-    payload = {
-        "summary": sample_event_data.summary,
-        "description": sample_event_data.description,
-        "location": sample_event_data.location,
-        "start_time": sample_event_data.start_time.isoformat(),
-        "end_time": sample_event_data.end_time.isoformat(),
-        "attendees": [str(email) for email in sample_event_data.attendees],
-        "time_zone": sample_event_data.time_zone,
-    }
-
-    response = client.post("/calendar/events", json=payload)
-
-    app.dependency_overrides.clear()
-
-    assert response.status_code == 201
-    res_json = response.json()
-    assert res_json["id"] == "google-event-id-999"
-    assert res_json["summary"] == sample_event_data.summary
-
-
-def test_list_events_endpoint(
-    sample_event_data, mock_coordinator_user, mock_calendar_service
-):
-    """Verifica que los usuarios autenticados puedan listar eventos."""
-    mock_event_response = CalendarEventResponse(
-        id="google-event-id-1",
-        summary="Evento 1",
-        start_time=sample_event_data.start_time,
-        end_time=sample_event_data.end_time,
-        attendees=[],
-        time_zone="America/Santiago",
-        html_link="https://calendar.google.com",
-        status="confirmed",
-    )
-    mock_calendar_service.list_events.return_value = CalendarEventListResponse(
-        items=[mock_event_response],
-        total_count=1,
-    )
-
-    app.dependency_overrides[auth_guard] = lambda: mock_coordinator_user
-    app.dependency_overrides[get_calendar_service] = lambda: mock_calendar_service
-
-    client = TestClient(app)
-    response = client.get("/calendar/events")
-
-    app.dependency_overrides.clear()
-
-    assert response.status_code == 200
-    res_json = response.json()
-    assert res_json["total_count"] == 1
-    assert res_json["items"][0]["id"] == "google-event-id-1"
 
 
 def test_service_without_credentials_raises_error():
@@ -193,6 +87,101 @@ def test_service_create_event_call(sample_event_data):
     assert result.id == "new-evt-123"
     assert result.summary == sample_event_data.summary
     mock_events.insert.assert_called_once()
+
+
+def test_service_list_events_call(sample_event_data):
+    """Valida que list_events obtenga y formatee la lista de eventos desde Google Calendar."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+
+    mock_events.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "id": "evt-list-1",
+                "summary": "Evento en lista",
+                "description": "Detalle",
+                "start": {"dateTime": sample_event_data.start_time.isoformat()},
+                "end": {"dateTime": sample_event_data.end_time.isoformat()},
+                "attendees": [],
+                "htmlLink": "https://calendar.google.com/event?eid=1",
+                "status": "confirmed",
+            }
+        ]
+    }
+
+    with patch.object(service, "get_client", return_value=mock_client):
+        result = service.list_events()
+
+    assert isinstance(result, CalendarEventListResponse)
+    assert result.total_count == 1
+    assert result.items[0].id == "evt-list-1"
+    mock_events.list.assert_called_once()
+
+
+def test_service_get_event_call(sample_event_data):
+    """Valida que get_event recupere un evento específico por su ID."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+
+    mock_events.get.return_value.execute.return_value = {
+        "id": "evt-single-123",
+        "summary": "Evento Individual",
+        "start": {"dateTime": sample_event_data.start_time.isoformat()},
+        "end": {"dateTime": sample_event_data.end_time.isoformat()},
+        "attendees": [],
+        "htmlLink": "https://calendar.google.com/event?eid=single",
+        "status": "confirmed",
+    }
+
+    with patch.object(service, "get_client", return_value=mock_client):
+        result = service.get_event("evt-single-123")
+
+    assert isinstance(result, CalendarEventResponse)
+    assert result.id == "evt-single-123"
+    assert result.summary == "Evento Individual"
+    mock_events.get.assert_called_once()
+
+
+def test_service_update_event_call():
+    """Valida que update_event envíe correctamente el patch a Google Calendar."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+
+    # Mock del get previo que hace update_event para verificar existencia
+    mock_events.get.return_value.execute.return_value = {
+        "id": "evt-to-update",
+        "summary": "Evento Viejo",
+        "start": {"dateTime": "2026-10-20T10:00:00Z"},
+        "end": {"dateTime": "2026-10-20T12:00:00Z"},
+    }
+    # Mock del patch
+    mock_events.patch.return_value.execute.return_value = {
+        "id": "evt-to-update",
+        "summary": "Evento Actualizado",
+        "location": "Sala Magna",
+        "start": {"dateTime": "2026-10-20T10:00:00Z"},
+        "end": {"dateTime": "2026-10-20T12:00:00Z"},
+        "status": "confirmed",
+    }
+
+    update_payload = CalendarEventUpdate(
+        summary="Evento Actualizado",
+        location="Sala Magna",
+    )
+
+    with patch.object(service, "get_client", return_value=mock_client):
+        result = service.update_event("evt-to-update", update_payload)
+
+    assert result.id == "evt-to-update"
+    assert result.summary == "Evento Actualizado"
+    assert result.location == "Sala Magna"
+    mock_events.patch.assert_called_once()
 
 
 def test_service_delete_event_call():

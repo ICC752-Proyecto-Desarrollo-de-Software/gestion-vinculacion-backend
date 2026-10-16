@@ -37,22 +37,18 @@ En el funcionamiento real de la aplicación, **este script no se ejecuta**. Todo
 ```text
 ┌─────────────────┐       Petición HTTP REST       ┌────────────────────────┐       Google Calendar API       ┌───────────────────────┐
 │                 │ ─────────────────────────────▶ │                        │ ──────────────────────────────▶ │                       │
-│    FRONTEND     │   POST /calendar/events        │    BACKEND (FastAPI)   │   Service Account en segundo    │    GOOGLE CALENDAR    │
-│  (React / Vue)  │ ◀───────────────────────────── │  (Guards + Shared Svc) │ ◀────────────────────────────── │      (Nube UFRO)      │
+│    FRONTEND     │     POST /activities           │   MÓDULO ACTIVITIES    │   Service Account en segundo    │    GOOGLE CALENDAR    │
+│  (React / Vue)  │ ◀───────────────────────────── │ (app/shared/calendar)  │ ◀────────────────────────────── │      (Nube UFRO)      │
 └─────────────────┘        Respuesta JSON          └────────────────────────┘          plano                  └───────────────────────┘
 ```
 
 ### Arquitectura en producción:
 1. **Desacoplamiento total del Frontend:**
-   * El Frontend nunca se comunica con Google ni maneja claves privadas. Solo interactúa con nuestra API REST.
-   * Para agendar una actividad, el Frontend envía un `POST /calendar/events` adjuntando el Token Bearer de Firebase Auth.
-2. **Control de Acceso (RBAC):**
-   * En [app/modules/calendar/routers/calendar_router.py](../app/modules/calendar/routers/calendar_router.py), los endpoints de creación, edición y eliminación están protegidos por `coordinator_guard` (solo correos `@ufrontera.cl`).
-   * La consulta de eventos (`GET /calendar/events`) está disponible para usuarios autenticados con `auth_guard` (coordinadores y laborantes).
-3. **Motor Compartido (`app/shared/calendar/`):**
-   * El cliente de Google Calendar vive en `app/shared/calendar/calendar_service.py` como un singleton desacoplado.
+   * El Frontend nunca se comunica con Google ni maneja claves privadas. Solo interactúa con los endpoints del negocio (por ejemplo `POST /activities`).
+2. **Motor Compartido (`app/shared/calendar/`):**
+   * El cliente de Google Calendar vive en [app/shared/calendar/calendar_service.py](../app/shared/calendar/calendar_service.py) como un singleton desacoplado accesible por cualquier módulo.
    * Cuenta con un fallback automático: si la Service Account no cuenta con *Domain-Wide Delegation*, registra a los participantes dentro de la descripción del evento sin fallar.
-4. **Integración con la Base de Datos (Futura con Célula 1):**
+3. **Integración con la Base de Datos (Célula 1):**
    * Cuando Célula 1 finalice el módulo de Actividades en PostgreSQL, el servicio de actividades (`app/modules/activities/activity_service.py`) simplemente inyectará `get_calendar_service()` para crear el evento y guardar el `google_calendar_event_id` en la tabla relacional.
 
 ---
