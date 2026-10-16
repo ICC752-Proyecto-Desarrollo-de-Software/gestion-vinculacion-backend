@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from app.auth.services.auth_service import initialize_firebase
 from app.auth.routers.auth_router import router as auth_router
 from app.core.config import settings
+from app import models
 import uvicorn
 
 @asynccontextmanager
