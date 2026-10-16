@@ -5,6 +5,7 @@ Define los guards de autenticación mediante Firebase y autorización basada en 
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
 from app.auth.schemas.auth_schema import FirebaseUserSchema, RoleEnum
 from app.auth.services.auth_service import verify_firebase_token
 from app.auth.services.user_service import get_role_by_email

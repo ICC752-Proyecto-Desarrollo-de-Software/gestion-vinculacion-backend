@@ -3,7 +3,7 @@ Contiene las operaciones para determinar roles, permisos e información
 de usuarios del sistema.
 """
 
-from app.auth.schemas import RoleEnum
+from app.auth.schemas.auth_schema import RoleEnum
 from app.core.config import settings
 
 def get_role_by_email(email: str) -> RoleEnum:
