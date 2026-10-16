@@ -1,4 +1,4 @@
-"""Pruebas unitarias para el servicio compartido de Google Calendar (app/shared/calendar).
+"""Pruebas unitarias para el módulo de Google Calendar (app/modules/calendar).
 
 Valida schemas de eventos, parsing de fechas y operaciones CRUD del servicio.
 """
@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.shared.calendar import (
+from app.modules.calendar import (
     CalendarEventCreate,
     CalendarEventListResponse,
     CalendarEventResponse,

@@ -14,7 +14,7 @@ from googleapiclient.errors import HttpError
 from loguru import logger
 
 from app.core.config import settings
-from app.shared.calendar.calendar_schema import (
+from app.modules.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
     CalendarEventListResponse,
     CalendarEventResponse,
@@ -323,7 +323,6 @@ class CalendarService:
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
 
-        # Primero obtenemos el evento existente para actualizar solo los campos provistos
         try:
             existing = (
                 client.events()

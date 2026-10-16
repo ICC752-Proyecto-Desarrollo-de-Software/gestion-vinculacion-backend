@@ -17,7 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.core.config import settings
-from app.shared.calendar import (
+from app.modules.calendar import (
     CalendarEventCreate,
     get_calendar_service,
 )

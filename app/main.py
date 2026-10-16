@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.auth.routers.auth_router import router as auth_router
 from app.auth.services.auth_service import initialize_firebase
 from app.core.config import settings
+from app.modules.calendar.routers.calendar_router import router as calendar_router
 
 
 @asynccontextmanager
@@ -38,6 +39,7 @@ async def health_check():
 
 
 app.include_router(auth_router)
+app.include_router(calendar_router)
 
 
 def main():
