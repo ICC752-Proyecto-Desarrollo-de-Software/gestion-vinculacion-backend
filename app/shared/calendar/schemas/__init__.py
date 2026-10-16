@@ -1,6 +1,6 @@
-"""Schemas para el módulo de Google Calendar."""
+"""Schemas para el servicio compartido de Google Calendar."""
 
-from app.modules.calendar.schemas.calendar_schema import (
+from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventBase,
     CalendarEventCreate,
     CalendarEventListResponse,

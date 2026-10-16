@@ -14,7 +14,7 @@ from googleapiclient.errors import HttpError
 from loguru import logger
 
 from app.core.config import settings
-from app.modules.calendar.schemas.calendar_schema import (
+from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
     CalendarEventListResponse,
     CalendarEventResponse,

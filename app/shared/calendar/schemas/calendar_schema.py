@@ -1,4 +1,4 @@
-"""Esquemas de datos Pydantic para el módulo de Google Calendar API.
+"""Esquemas de datos Pydantic para el servicio compartido de Google Calendar API.
 Define los contratos de entrada y salida para eventos de actividades programadas.
 """
 

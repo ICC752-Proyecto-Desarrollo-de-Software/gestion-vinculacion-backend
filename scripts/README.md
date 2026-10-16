@@ -38,18 +38,18 @@ En el funcionamiento real de la aplicación, **este script no se ejecuta**. Todo
 ┌─────────────────┐       Petición HTTP REST       ┌────────────────────────┐       Google Calendar API       ┌───────────────────────┐
 │                 │ ─────────────────────────────▶ │                        │ ──────────────────────────────▶ │                       │
 │    FRONTEND     │     POST /activities           │   MÓDULO ACTIVITIES    │   Service Account en segundo    │    GOOGLE CALENDAR    │
-│  (React / Vue)  │ ◀───────────────────────────── │ (app/modules/calendar) │ ◀────────────────────────────── │      (Nube UFRO)      │
+│  (React / Vue)  │ ◀───────────────────────────── │ (app/shared/calendar)  │ ◀────────────────────────────── │      (Nube UFRO)      │
 └─────────────────┘        Respuesta JSON          └────────────────────────┘          plano                  └───────────────────────┘
 ```
 
 ### Arquitectura en producción:
 1. **Desacoplamiento total del Frontend:**
    * El Frontend nunca se comunica con Google ni maneja claves privadas. Solo interactúa con los endpoints del negocio (por ejemplo `POST /activities`).
-2. **Módulo Calendar (`app/modules/calendar/`):**
-   * El cliente de Google Calendar vive en [app/modules/calendar/services/calendar_service.py](../app/modules/calendar/services/calendar_service.py) como un singleton desacoplado accesible por cualquier módulo (respetando la regla de comunicación service-a-service de `repo-structure.md`).
+2. **Servicio Compartido (`app/shared/calendar/`):**
+   * El cliente de Google Calendar vive en [app/shared/calendar/services/calendar_service.py](../app/shared/calendar/services/calendar_service.py) estructurado en sus capas (`services/`, `schemas/`), accesible como singleton por cualquier módulo.
    * Cuenta con un fallback automático: si la Service Account no cuenta con *Domain-Wide Delegation*, registra a los participantes dentro de la descripción del evento sin fallar.
 3. **Integración con la Base de Datos (Célula 1):**
-   * Cuando Célula 1 finalice el módulo de Actividades en PostgreSQL, el servicio de actividades (`app/modules/activities/activity_service.py`) simplemente inyectará `get_calendar_service()` para crear el evento y guardar el `google_calendar_event_id` en la tabla relacional.
+   * Cuando Célula 1 finalice el módulo de Actividades en PostgreSQL, el servicio de actividades (`app/modules/activities/services/activity_service.py`) simplemente inyectará `get_calendar_service()` para crear el evento y guardar el `google_calendar_event_id` en la tabla relacional.
 
 ---
 
