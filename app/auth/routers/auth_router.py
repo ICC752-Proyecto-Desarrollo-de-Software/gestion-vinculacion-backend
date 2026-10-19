@@ -1,4 +1,5 @@
-from fastapi import Depends, APIRouter, status
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.guards.auth_guard import auth_guard, coordinator_guard, student_staff_guard
 from app.auth.schemas.auth_schema import (
@@ -9,7 +10,8 @@ from app.auth.schemas.auth_schema import (
     StudentStatusUpdate,
     UserResponse,
 )
-from app.auth.services.user_service import get_role_by_email
+from app.auth.services.user_service import get_role_by_email, verify_user
+from app.core.database.session import get_db
 
 router = APIRouter(
     prefix="/auth",
@@ -32,20 +34,10 @@ async def auth_status():
 )
 async def get_authenticated_user_info(
     user: FirebaseUserSchema = Depends(auth_guard),
+    db: AsyncSession = Depends(get_db),
 ) -> UserResponse:
-    """
-    Retorna la información del usuario autenticado, su rol y su estado de cuenta.
-
-    Nota: Opera como placeholder mientras la Célula 1 finaliza los modelos de base de datos.
-    """
-    role = get_role_by_email(user.email)
-
-    return UserResponse(
-        email=user.email,
-        name=user.name,
-        role=role,
-        status=None,
-    )
+    """Retorna la información del usuario autenticado, su rol y su estado de cuenta."""
+    return await verify_user(user, db)
 
 @router.post(
     "/student/profile",
