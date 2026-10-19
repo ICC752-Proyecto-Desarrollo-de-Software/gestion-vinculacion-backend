@@ -4,7 +4,7 @@ Define los guards de autenticación mediante Firebase y autorización basada en 
 """
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema, RoleEnum
 from app.auth.services.auth_service import verify_firebase_token
@@ -12,7 +12,9 @@ from app.auth.services.user_service import get_role_by_email
 
 security = HTTPBearer()
 
-async def auth_guard(credentials: HTTPAuthorizationCredentials = Depends(security),
+
+async def auth_guard(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> FirebaseUserSchema:
     """
     Verifica la autenticación del usuario mediante token Bearer de Firebase.
@@ -22,7 +24,7 @@ async def auth_guard(credentials: HTTPAuthorizationCredentials = Depends(securit
     Returns:
         FirebaseUserSchema: Objeto con los datos del usuario autenticado (uid, email).
     Raises:
-        HTTPException: Si el token es inválido, ha expirado o no pudo verificarse  
+        HTTPException: Si el token es inválido, ha expirado o no pudo verificarse
             (código 401 UNAUTHORIZED).
     """
     token = credentials.credentials
@@ -43,7 +45,9 @@ async def auth_guard(credentials: HTTPAuthorizationCredentials = Depends(securit
 
     return firebase_user
 
-async def coordinator_guard(user: FirebaseUserSchema = Depends(auth_guard),
+
+async def coordinator_guard(
+    user: FirebaseUserSchema = Depends(auth_guard),
 ) -> FirebaseUserSchema:
     """
     Verifica que el usuario autenticado tenga el rol de Coordinador.
@@ -53,14 +57,18 @@ async def coordinator_guard(user: FirebaseUserSchema = Depends(auth_guard),
     Returns:
         FirebaseUserSchema: Mismo usuario autenticado si posee el rol requerido.
     Raises:
-        HTTPException: Si el usuario no cuenta con el rol de coordinador 
+        HTTPException: Si el usuario no cuenta con el rol de coordinador
             (código 403 FORBIDDEN).
     """
     if get_role_by_email(user.email) != RoleEnum.COORDINATOR:
-        raise HTTPException(status_code=403, detail="Acceso denegado: requiere rol de coordinador.")
+        raise HTTPException(
+            status_code=403, detail="Acceso denegado: requiere rol de coordinador."
+        )
     return user
 
-async def student_staff_guard(user: FirebaseUserSchema = Depends(auth_guard)
+
+async def student_staff_guard(
+    user: FirebaseUserSchema = Depends(auth_guard),
 ) -> FirebaseUserSchema:
     """
     Verifica que el usuario autenticado tenga el rol de Laborante (Student Staff).
@@ -74,5 +82,7 @@ async def student_staff_guard(user: FirebaseUserSchema = Depends(auth_guard)
             (código 403 FORBIDDEN).
     """
     if get_role_by_email(user.email) != RoleEnum.STUDENT_STAFF:
-        raise HTTPException(status_code=403, detail="Acceso denegado: requiere rol de laborante.")
+        raise HTTPException(
+            status_code=403, detail="Acceso denegado: requiere rol de laborante."
+        )
     return user

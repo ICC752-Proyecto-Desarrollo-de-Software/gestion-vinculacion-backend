@@ -9,7 +9,20 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi[standard]>=0.142.2",
     "firebase-admin>=7.7.0",
+    "google-api-python-client>=2.201.0",
     "loguru>=0.7.3",
     "pydantic-settings>=2.15.0",
     "sqlalchemy[asyncio]>=2.1.4",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.17.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.ruff.lint]
+ignore = ["B008"]

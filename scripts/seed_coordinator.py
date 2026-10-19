@@ -34,24 +34,26 @@ DEFAULT_COORDINATOR = {
 }
 
 
-async def seed_coordinator(email: str = None):
+async def seed_coordinator(email: str | None = None):
     """Crea o verifica el coordinador en la base de datos."""
-    target_email = email or (sys.argv[1] if len(sys.argv) > 1 else DEFAULT_COORDINATOR["user_email"])
+    target_email = email or (
+        sys.argv[1] if len(sys.argv) > 1 else DEFAULT_COORDINATOR["user_email"]
+    )
 
     async with SessionLocal() as session:
         # 1. Asegurar rol de coordinador
-        role = await session.scalar(
-            select(Role).where(Role.role_type == "coordinador")
-        )
+        role = await session.scalar(select(Role).where(Role.role_type == "coordinador"))
         if not role:
-            role = Role(id_role=1, role_type="coordinador", role_privileges={"access": "coordinacion"})
+            role = Role(
+                id_role=1,
+                role_type="coordinador",
+                role_privileges={"access": "coordinacion"},
+            )
             session.add(role)
             await session.flush()
 
         # 2. Asegurar usuario
-        user = await session.scalar(
-            select(User).where(User.user_email == target_email)
-        )
+        user = await session.scalar(select(User).where(User.user_email == target_email))
         if not user:
             user = User(
                 user_email=target_email,

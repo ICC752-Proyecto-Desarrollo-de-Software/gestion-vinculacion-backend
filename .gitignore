@@ -174,8 +174,7 @@ poetry.toml
 pyrightconfig.json
 
 ### venv ###
-# Virtualenv
-# http://iamzed.com/2009/05/07/a-primer-on-virtualenv/
+# Virtualenv folders (allow project scripts)
 [Bb]in
 [Ii]nclude
 [Ll]ib
@@ -187,12 +186,7 @@ pyvenv.cfg
 pip-selfcheck.json
 
 ### VisualStudioCode ###
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
-!.vscode/*.code-snippets
+.vscode/
 
 # Local History for Visual Studio Code
 .history/
@@ -207,5 +201,10 @@ pip-selfcheck.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python,venv,visualstudiocode
 
-#Firebase private key
-firebase-adminsdk.json
+# Environment variables
+.env
+.env.local
+
+# Firebase & Google Cloud private keys
+*firebase-adminsdk*.json
+*credentials*.json

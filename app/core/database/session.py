@@ -20,7 +20,8 @@ SessionLocal = async_sessionmaker(
     expire_on_commit=False,
 )
 
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
+
+async def get_db() -> AsyncGenerator[AsyncSession]:
     """Generador de sesión de base de datos para inyección de dependencias en FastAPI."""
     async with SessionLocal() as session:
         yield session

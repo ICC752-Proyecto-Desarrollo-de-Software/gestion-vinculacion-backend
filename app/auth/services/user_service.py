@@ -4,8 +4,6 @@ Contiene las reglas de negocio para determinar roles, validar dominios instituci
 y procesar la verificación y segmentación de usuarios autenticados.
 """
 
-from typing import Optional
-
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,7 +41,9 @@ def validate_institutional_email(email: str) -> None:
         )
 
 
-def build_coordinator_response(user: User, fallback_name: Optional[str] = None) -> UserResponse:
+def build_coordinator_response(
+    user: User, fallback_name: str | None = None
+) -> UserResponse:
     """Construye el objeto UserResponse para un usuario con rol de coordinador.
 
     Args:
@@ -62,7 +62,9 @@ def build_coordinator_response(user: User, fallback_name: Optional[str] = None) 
     )
 
 
-def verify_coordinator_access(user: Optional[User], fallback_name: Optional[str] = None) -> UserResponse:
+def verify_coordinator_access(
+    user: User | None, fallback_name: str | None = None
+) -> UserResponse:
     """Verifica el acceso del coordinador exigiendo pre-registro en la base de datos.
 
     Args:
@@ -82,7 +84,9 @@ def verify_coordinator_access(user: Optional[User], fallback_name: Optional[str]
         )
 
     role_type = user.role.role_type if user.role else None
-    is_coordinator = role_type in ("coordinador", "coordinacion") or user.coordinator is not None
+    is_coordinator = (
+        role_type in ("coordinador", "coordinacion") or user.coordinator is not None
+    )
 
     if not is_coordinator:
         raise HTTPException(
@@ -93,7 +97,9 @@ def verify_coordinator_access(user: Optional[User], fallback_name: Optional[str]
     return build_coordinator_response(user, fallback_name)
 
 
-async def verify_user(firebase_user: FirebaseUserSchema, session: AsyncSession) -> UserResponse:
+async def verify_user(
+    firebase_user: FirebaseUserSchema, session: AsyncSession
+) -> UserResponse:
     """Punto de entrada de negocio para la verificación y segmentación de usuarios en GET /verify.
 
     Args:
@@ -123,7 +129,7 @@ async def verify_user(firebase_user: FirebaseUserSchema, session: AsyncSession) 
     )
 
 
-def get_role_by_email(email: str) -> Optional[RoleEnum]:
+def get_role_by_email(email: str) -> RoleEnum | None:
     """Obtiene el rol tentativo basado en el dominio de correo (utilizado por guards básicos)."""
     if is_coordinator_domain(email):
         return RoleEnum.COORDINATOR

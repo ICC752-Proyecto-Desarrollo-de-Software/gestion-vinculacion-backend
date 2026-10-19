@@ -1,24 +1,29 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
+
 class Settings(BaseSettings):
     """Configuración global de la aplicación leída desde variables de entorno o archivo .env."""
 
     # Proyecto
     PROJECT_NAME: str = "Gestión Vinculación Backend"
     PROJECT_PORT: int = 8000
-    
-    # Firebase
-    FIREBASE_CREDENTIALS_PATH: str
-    
-    # PostgreSQL Database
-    POSTGRES_USER: str
-    POSTGRES_PASSWORD: str
-    POSTGRES_DB: str
-    POSTGRES_HOST: str
-    POSTGRES_PORT: int
 
-    COORDINATOR_VALID_EMAIL: str ="@ufrontera.cl"
+    # Firebase
+    FIREBASE_CREDENTIALS_PATH: str = "./firebase-adminsdk.json"
+
+    # PostgreSQL Database
+    POSTGRES_USER: str = "postgres"
+    POSTGRES_PASSWORD: str = "postgres"
+    POSTGRES_DB: str = "gestion_vinculacion_db"
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+
+    # Google Calendar API
+    GOOGLE_CALENDAR_ID: str = "primary"
+    GOOGLE_CALENDAR_CREDENTIALS_PATH: str | None = None
+
+    COORDINATOR_VALID_EMAIL: str = "@ufrontera.cl"
     STUDENT_STAFF_VALID_EMAIL: str = "@ufromail.cl"
 
     model_config = SettingsConfigDict(
@@ -38,5 +43,6 @@ class Settings(BaseSettings):
             port=self.POSTGRES_PORT,
             database=self.POSTGRES_DB,
         )
+
 
 settings = Settings()

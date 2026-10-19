@@ -11,6 +11,7 @@ NAMING_CONVENTION = {
     "pk": "pk_%(table_name)s",
 }
 
+
 class Base(AsyncAttrs, DeclarativeBase):
     """Clase base para los modelos ORM de SQLAlchemy.
 
@@ -19,4 +20,5 @@ class Base(AsyncAttrs, DeclarativeBase):
 
     Los modelos ORM deben heredar de esta clase para registrar automáticamente la metadata y aplicar la convención de nombres.
     """
+
     metadata = MetaData(naming_convention=NAMING_CONVENTION)

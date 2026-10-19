@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.guards.auth_guard import auth_guard, coordinator_guard, student_staff_guard
+from app.auth.guards.auth_guard import (
+    auth_guard,
+    coordinator_guard,
+)
 from app.auth.schemas.auth_schema import (
     FirebaseUserSchema,
     RoleEnum,
@@ -10,13 +13,14 @@ from app.auth.schemas.auth_schema import (
     StudentStatusUpdate,
     UserResponse,
 )
-from app.auth.services.user_service import get_role_by_email, verify_user
+from app.auth.services.user_service import verify_user
 from app.core.database.session import get_db
 
 router = APIRouter(
     prefix="/auth",
     tags=["Autenticación"],
 )
+
 
 @router.get(
     "/status",
@@ -26,6 +30,7 @@ router = APIRouter(
 async def auth_status():
     """Ruta básica para comprobar que el router de autenticación está operativo."""
     return "El módulo de autenticación está funcionando correctamente."
+
 
 @router.get(
     "/verify",
@@ -38,6 +43,7 @@ async def get_authenticated_user_info(
 ) -> UserResponse:
     """Retorna la información del usuario autenticado, su rol y su estado de cuenta."""
     return await verify_user(user, db)
+
 
 @router.post(
     "/student/profile",
@@ -64,12 +70,13 @@ async def create_student_profile(
         status=StudentStatusEnum.PENDING,
     )
 
+
 @router.get(
     "/student/profile",
     status_code=status.HTTP_200_OK,
     summary="Obtener el perfil del laborante",
 )
-async def get_student_profile( 
+async def get_student_profile(
     user: FirebaseUserSchema = Depends(auth_guard),
 ) -> StudentProfileCreate:
     """
@@ -88,6 +95,7 @@ async def get_student_profile(
         faculty="Facultad de Ingeniería y Ciencias",
         career="Ingeniería en Computación e Informática",
     )
+
 
 @router.patch(
     "/student/{email}/status",

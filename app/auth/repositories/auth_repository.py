@@ -4,18 +4,14 @@ Contiene exclusivamente operaciones CRUD sobre los modelos de SQLAlchemy.
 No contiene lógica de negocio ni dependencias de capas superiores.
 """
 
-from typing import Optional
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth.models.coordinator_model import Coordinator
-from app.auth.models.role_model import Role
 from app.auth.models.user_model import User
 
 
-async def get_user_by_email(session: AsyncSession, email: str) -> Optional[User]:
+async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
     """Obtiene un usuario por su correo electrónico incluyendo sus relaciones role y coordinator.
 
     Args:
