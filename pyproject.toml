@@ -5,11 +5,14 @@ description = "Backend repository for the Gestión de Vinculación Temprana proj
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "alembic>=1.20.0",
+    "asyncpg>=0.32.0",
     "fastapi[standard]>=0.142.2",
     "firebase-admin>=7.7.0",
     "google-api-python-client>=2.201.0",
     "loguru>=0.7.3",
     "pydantic-settings>=2.15.0",
+    "sqlalchemy[asyncio]>=2.1.4",
 ]
 
 [dependency-groups]

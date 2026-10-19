@@ -7,7 +7,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.auth.guards.auth_guard import auth_guard, coordinator_guard
+from app.auth.guards.auth_guard import auth_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,

@@ -1,17 +1,1 @@
-from app.auth.schemas.auth_schema import (
-    FirebaseUserSchema,
-    RoleEnum,
-    StudentProfileCreate,
-    StudentStatusEnum,
-    StudentStatusUpdate,
-    UserResponse,
-)
 
-__all__ = [
-    "FirebaseUserSchema",
-    "RoleEnum",
-    "StudentProfileCreate",
-    "StudentStatusEnum",
-    "StudentStatusUpdate",
-    "UserResponse",
-]

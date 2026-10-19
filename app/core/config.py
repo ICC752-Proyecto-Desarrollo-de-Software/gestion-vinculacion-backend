@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
 
 
 class Settings(BaseSettings):
@@ -11,11 +12,16 @@ class Settings(BaseSettings):
     # Firebase
     FIREBASE_CREDENTIALS_PATH: str = "./firebase-adminsdk.json"
 
+    # PostgreSQL Database
+    POSTGRES_USER: str = "postgres"
+    POSTGRES_PASSWORD: str = "postgres"
+    POSTGRES_DB: str = "gestion_vinculacion_db"
+    POSTGRES_HOST: str = "localhost"
+    POSTGRES_PORT: int = 5432
+
     # Google Calendar API
     GOOGLE_CALENDAR_ID: str = "primary"
     GOOGLE_CALENDAR_CREDENTIALS_PATH: str | None = None
-
-    # DATABASE_URL: str
 
     COORDINATOR_VALID_EMAIL: str = "@ufrontera.cl"
     STUDENT_STAFF_VALID_EMAIL: str = "@ufromail.cl"
@@ -25,6 +31,18 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def database_url(self) -> URL:
+        """Construye y devuelve la URL de conexión a la base de datos PostgreSQL."""
+        return URL.create(
+            drivername="postgresql+asyncpg",
+            username=self.POSTGRES_USER,
+            password=self.POSTGRES_PASSWORD,
+            host=self.POSTGRES_HOST,
+            port=self.POSTGRES_PORT,
+            database=self.POSTGRES_DB,
+        )
 
 
 settings = Settings()

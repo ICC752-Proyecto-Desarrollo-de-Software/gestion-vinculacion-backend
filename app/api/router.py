@@ -1,0 +1,20 @@
+"""Router raíz de la API (FastAPI)
+
+Agrega los routers de `auth` y de cada módulo bajo el prefijo `/api`.
+Cada router define su propio prefijo de dominio y sus tags (por ejemplo, `/auth` → `/api/auth/...`).
+
+- `api_router`: APIRouter raíz que se incluye en `app/main.py`.
+
+Al crear un módulo con endpoints, importar aquí su router con el alias `<nombre>_router` e incluirlo:
+primero `auth` y luego los módulos en orden alfabético.
+"""
+
+from fastapi import APIRouter
+
+from app.auth.routers.auth_router import router as auth_router
+from app.shared.calendar import calendar_router
+
+api_router = APIRouter(prefix="/api")
+
+api_router.include_router(auth_router)
+api_router.include_router(calendar_router)

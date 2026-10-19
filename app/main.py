@@ -4,7 +4,8 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.auth.routers.auth_router import router as auth_router
+from app import models  # noqa: F401  # registra todos los modelos ORM en Base.metadata
+from app.api.router import api_router
 from app.auth.services.auth_service import initialize_firebase
 from app.core.config import settings
 from app.shared.calendar import calendar_router
@@ -38,7 +39,7 @@ async def health_check():
     return {"status": "ok", "service": "backend"}
 
 
-app.include_router(auth_router)
+app.include_router(api_router)
 app.include_router(calendar_router)
 
 
