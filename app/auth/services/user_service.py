@@ -12,7 +12,6 @@ from app.auth.repositories import auth_repository
 from app.auth.schemas.auth_schema import (
     FirebaseUserSchema,
     RoleEnum,
-    StudentStatusEnum,
     UserResponse,
 )
 from app.core.config import settings
@@ -58,7 +57,6 @@ def build_coordinator_response(
         email=user.user_email,
         name=full_name or fallback_name,
         role=RoleEnum.COORDINATOR,
-        status=None,
     )
 
 
@@ -119,13 +117,31 @@ async def verify_user(
     if is_coordinator_domain(firebase_user.email):
         return verify_coordinator_access(user, firebase_user.name)
 
-    # 4. Flujo Laborante (@ufromail.cl) - Segmentación
-    # En esta fase se devuelve el esquema inicial para laborante
+    # 4. Flujo Laborante (@ufromail.cl) - Segmentación y auto-registro
+    if not user:
+        role = await auth_repository.get_role_by_type(session, "laborante")
+        role_id = role.id_role if role else 2
+
+        name_parts = (firebase_user.name or "Estudiante Laborante").split(maxsplit=1)
+        first_name = name_parts[0]
+        last_name = name_parts[1] if len(name_parts) > 1 else "Laborante"
+
+        user = await auth_repository.create_user(
+            session=session,
+            email=firebase_user.email,
+            name=first_name,
+            lastname=last_name,
+            role_id=role_id,
+        )
+        await session.commit()
+
+    full_name = (
+        f"{user.user_name} {user.user_lastname}".strip() if user else firebase_user.name
+    )
     return UserResponse(
-        email=firebase_user.email,
-        name=firebase_user.name,
+        email=user.user_email if user else firebase_user.email,
+        name=full_name or firebase_user.name,
         role=RoleEnum.STUDENT_STAFF,
-        status=StudentStatusEnum.WITHOUT_PROFILE,
     )
 
 
