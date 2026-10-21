@@ -39,7 +39,6 @@ def upgrade() -> None:
         sa.Column("user_email", sa.String(length=120), nullable=False),
         sa.Column("user_phone", sa.String(length=20), nullable=True),
         sa.Column("user_id_role", sa.Integer(), nullable=False),
-        sa.Column("user_password_hash", sa.String(length=255), nullable=True),
         sa.ForeignKeyConstraint(
             ["user_id_role"],
             ["roles.id_role"],
@@ -51,17 +50,17 @@ def upgrade() -> None:
     )
     op.create_table(
         "coordinators",
-        sa.Column("id_coordinador", sa.Integer(), nullable=False),
-        sa.Column("coordinador_id_user", sa.Integer(), nullable=False),
+        sa.Column("id_coordinator", sa.Integer(), nullable=False),
+        sa.Column("coordinator_id_user", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(
-            ["coordinador_id_user"],
+            ["coordinator_id_user"],
             ["users.id_user"],
-            name=op.f("fk_coordinators_coordinador_id_user_users"),
+            name=op.f("fk_coordinators_coordinator_id_user_users"),
             ondelete="CASCADE",
         ),
-        sa.PrimaryKeyConstraint("id_coordinador", name=op.f("pk_coordinators")),
+        sa.PrimaryKeyConstraint("id_coordinator", name=op.f("pk_coordinators")),
         sa.UniqueConstraint(
-            "coordinador_id_user", name=op.f("uq_coordinators_coordinador_id_user")
+            "coordinator_id_user", name=op.f("uq_coordinators_coordinator_id_user")
         ),
     )
     # ### end Alembic commands ###

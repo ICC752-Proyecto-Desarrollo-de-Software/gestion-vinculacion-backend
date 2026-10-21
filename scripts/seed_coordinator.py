@@ -70,12 +70,12 @@ async def seed_coordinator(email: str | None = None):
 
         # 3. Asegurar extensión de coordinador
         coordinator = await session.scalar(
-            select(Coordinator).where(Coordinator.coordinador_id_user == user.id_user)
+            select(Coordinator).where(Coordinator.coordinator_id_user == user.id_user)
         )
         if not coordinator:
             coordinator = Coordinator(
-                id_coordinador=user.id_user,
-                coordinador_id_user=user.id_user,
+                id_coordinator=user.id_user,
+                coordinator_id_user=user.id_user,
             )
             session.add(coordinator)
             print(f"[OK] Perfil de coordinador asignado a '{target_email}'.")
