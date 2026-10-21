@@ -1,14 +1,17 @@
-"""
-Módulo de dependencias de seguridad y autorización para FastAPI.
-Define los guards de autenticación mediante Firebase y autorización basada en roles para la protección de endpoints.
+"""Módulo de dependencias de seguridad y autorización para FastAPI.
+
+Define los guards de autenticación mediante Firebase y autorización basada en roles
+verificados directamente contra la base de datos PostgreSQL.
 """
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.schemas.auth_schema import FirebaseUserSchema, RoleEnum
+from app.auth.repositories import auth_repository
+from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.auth.services.auth_service import verify_firebase_token
-from app.auth.services.user_service import get_role_by_email
+from app.core.database.session import get_db
 
 security = HTTPBearer()
 
@@ -16,16 +19,16 @@ security = HTTPBearer()
 async def auth_guard(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> FirebaseUserSchema:
-    """
-    Verifica la autenticación del usuario mediante token Bearer de Firebase.
-    Extrae y valida el token JWT contra Firebase Authentication y obtiene la información básica del usuario.
+    """Verifica la autenticación del usuario mediante token Bearer de Firebase.
+
     Args:
-        credentials (HTTPAuthorizationCredentials): Credenciales Bearer provistas en la cabecera 'Authorization' de la petición.
+        credentials (HTTPAuthorizationCredentials): Token JWT Bearer.
+
     Returns:
-        FirebaseUserSchema: Objeto con los datos del usuario autenticado (uid, email).
+        FirebaseUserSchema: Objeto con los datos del usuario autenticado (uid, email, name).
+
     Raises:
-        HTTPException: Si el token es inválido, ha expirado o no pudo verificarse
-            (código 401 UNAUTHORIZED).
+        HTTPException: 401 si el token es inválido o expiró.
     """
     token = credentials.credentials
 
@@ -37,52 +40,78 @@ async def auth_guard(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    firebase_user = FirebaseUserSchema(
+    return FirebaseUserSchema(
         uid=decoded_token.get("uid"),
         email=decoded_token.get("email"),
         name=decoded_token.get("name"),
     )
 
-    return firebase_user
-
 
 async def coordinator_guard(
     user: FirebaseUserSchema = Depends(auth_guard),
+    db: AsyncSession = Depends(get_db),
 ) -> FirebaseUserSchema:
-    """
-    Verifica que el usuario autenticado tenga el rol de Coordinador.
-    Subdependencia que requiere previamente la validación de `auth_guard` y comprueba los permisos del rol en la base de datos.
+    """Verifica que el usuario exista en la base de datos y tenga asignado el rol de Coordinador.
+
     Args:
-        user (FirebaseUserSchema): Usuario autenticado inyectado por `auth_guard`.
+        user (FirebaseUserSchema): Usuario autenticado vía token.
+        db (AsyncSession): Sesión asíncrona de base de datos.
+
     Returns:
-        FirebaseUserSchema: Mismo usuario autenticado si posee el rol requerido.
+        FirebaseUserSchema: Mismo usuario autenticado si posee el rol requerido en la BD.
+
     Raises:
-        HTTPException: Si el usuario no cuenta con el rol de coordinador
-            (código 403 FORBIDDEN).
+        HTTPException: 403 si el usuario no existe en la BD o no tiene rol de coordinador.
     """
-    if get_role_by_email(user.email) != RoleEnum.COORDINATOR:
+    db_user = await auth_repository.get_user_by_email(db, user.email)
+    if not db_user:
         raise HTTPException(
-            status_code=403, detail="Acceso denegado: requiere rol de coordinador."
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: El usuario no se encuentra registrado en el sistema.",
         )
+
+    role_type = db_user.role.role_type if db_user.role else None
+    is_coordinator = (
+        role_type in ("coordinador", "coordinacion") or db_user.coordinator is not None
+    )
+
+    if not is_coordinator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: requiere rol de coordinador.",
+        )
+
     return user
 
 
 async def student_staff_guard(
     user: FirebaseUserSchema = Depends(auth_guard),
+    db: AsyncSession = Depends(get_db),
 ) -> FirebaseUserSchema:
-    """
-    Verifica que el usuario autenticado tenga el rol de Laborante (Student Staff).
-    Subdependencia que requiere previamente la validación de `auth_guard` y comprueba los permisos del rol en la base de datos.
+    """Verifica que el usuario exista en la base de datos y tenga asignado el rol de Laborante.
+
     Args:
-        user (FirebaseUserSchema): Usuario autenticado inyectado por `auth_guard`.
+        user (FirebaseUserSchema): Usuario autenticado vía token.
+        db (AsyncSession): Sesión asíncrona de base de datos.
+
     Returns:
-        FirebaseUserSchema: Mismo usuario autenticado si posee el rol requerido.
+        FirebaseUserSchema: Mismo usuario autenticado si posee el rol de laborante en la BD.
+
     Raises:
-        HTTPException: Si el usuario no cuenta con el rol de laborante
-            (código 403 FORBIDDEN).
+        HTTPException: 403 si el usuario no existe en la BD o no tiene rol de laborante.
     """
-    if get_role_by_email(user.email) != RoleEnum.STUDENT_STAFF:
+    db_user = await auth_repository.get_user_by_email(db, user.email)
+    if not db_user:
         raise HTTPException(
-            status_code=403, detail="Acceso denegado: requiere rol de laborante."
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: El usuario laborante no se encuentra registrado en el sistema.",
         )
+
+    role_type = db_user.role.role_type if db_user.role else None
+    if role_type != "laborante":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: requiere rol de laborante.",
+        )
+
     return user

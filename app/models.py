@@ -14,7 +14,7 @@ Al crear un módulo con modelos, agregar aquí el import de su paquete `models` 
 primero `app.auth.models` y luego `app.modules.<modulo>.models` en orden alfabético, cada uno con `# noqa: F401`.
 """
 
-import app.auth.models  # noqa: F401
+import app.auth.models
 import app.modules.student_staff.models  # noqa: F401
 from app.core.database.base import Base
 

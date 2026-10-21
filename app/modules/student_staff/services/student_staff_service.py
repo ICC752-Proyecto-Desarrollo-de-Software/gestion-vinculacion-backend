@@ -77,6 +77,21 @@ class StaffService:
         staff = await student_staff_repository.get_staff_by_email(
             self.session, firebase_user.email
         )
+        if staff:
+            return self._build_response(staff, firebase_user.email, firebase_user.name)
+
+        db_user = await student_staff_repository.get_user_by_email(
+            self.session, firebase_user.email
+        )
+        if db_user:
+            return StaffProfileResponse(
+                user_email=db_user.user_email,
+                user_name=db_user.user_name,
+                user_lastname=db_user.user_lastname,
+                user_phone=db_user.user_phone,
+                status=StaffProfileStatus.WITHOUT_PROFILE,
+            )
+
         return self._build_response(staff, firebase_user.email, firebase_user.name)
 
     async def create_profile(
