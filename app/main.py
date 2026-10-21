@@ -40,7 +40,6 @@ async def health_check():
 
 
 app.include_router(api_router)
-app.include_router(calendar_router)
 
 
 def main():
