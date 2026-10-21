@@ -26,8 +26,6 @@ class User(Base):
         user_email (str): Correo electrónico institucional del usuario (único). Debe ser @ufromail.cl o @ufrontera.cl
         user_phone (str | None): Número de contacto del usuario.
         user_id_role (int): Vínculo con el rol asignado.
-        user_password_hash (str | None): Contraseña hasheada del usuario. Es nula para
-            usuarios que se autentican con Google (Firebase).
         role (Role): Rol asignado al usuario.
         coordinator (Coordinator | None): Extensión de coordinador, si corresponde.
     """
@@ -43,7 +41,6 @@ class User(Base):
         ForeignKey("roles.id_role", ondelete="RESTRICT"),
         nullable=False,
     )
-    user_password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     role: Mapped[Role] = relationship(back_populates="users")
     coordinator: Mapped[Coordinator | None] = relationship(

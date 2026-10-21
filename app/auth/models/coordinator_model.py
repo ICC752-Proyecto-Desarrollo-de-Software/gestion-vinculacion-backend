@@ -18,16 +18,16 @@ class Coordinator(Base):
     """Coordinador del sistema (extensión 1:1 de usuario).
 
     Attributes:
-        id_coordinador (int): Identificador del coordinador.
-        coordinador_id_user (int): Vínculo con el id de usuario (único).
+        id_coordinator (int): Identificador del coordinador.
+        coordinator_id_user (int): Vínculo con el id de usuario (único).
         user (User): Usuario asociado al coordinador.
     """
 
     __tablename__ = "coordinators"
 
-    id_coordinador: Mapped[int] = mapped_column(Integer, primary_key=True)
+    id_coordinator: Mapped[int] = mapped_column(Integer, primary_key=True)
     # Al eliminar el usuario se elimina también su extensión de coordinador.
-    coordinador_id_user: Mapped[int] = mapped_column(
+    coordinator_id_user: Mapped[int] = mapped_column(
         ForeignKey("users.id_user", ondelete="CASCADE"),
         nullable=False,
         unique=True,

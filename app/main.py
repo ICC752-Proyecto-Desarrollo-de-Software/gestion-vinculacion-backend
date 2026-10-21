@@ -8,7 +8,6 @@ from app import models  # noqa: F401  # registra todos los modelos ORM en Base.m
 from app.api.router import api_router
 from app.auth.services.auth_service import initialize_firebase
 from app.core.config import settings
-from app.shared.calendar import calendar_router
 
 
 @asynccontextmanager
@@ -40,7 +39,6 @@ async def health_check():
 
 
 app.include_router(api_router)
-app.include_router(calendar_router)
 
 
 def main():
