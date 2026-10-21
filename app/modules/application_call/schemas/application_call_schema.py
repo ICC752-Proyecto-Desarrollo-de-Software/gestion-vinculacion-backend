@@ -78,6 +78,16 @@ class ApplicationCallResponse(BaseModel):
     attend_counts: AttendCounts
 
 
+class ApplicationCallAssignRequest(BaseModel):
+    """DTO de API (no es una tabla del PDF) con los laborantes que el coordinador elige aceptar."""
+
+    staff_ids: list[int] = Field(
+        ...,
+        description="Identificadores de los laborantes confirmados a aceptar en la convocatoria.",
+        examples=[[1, 3]],
+    )
+
+
 class ApplicationCallAssignResponse(BaseModel):
     """Resultado de la aceptación de laborantes confirmados a la actividad."""
 
