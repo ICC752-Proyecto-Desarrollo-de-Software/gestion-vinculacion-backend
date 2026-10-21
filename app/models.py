@@ -15,6 +15,7 @@ primero `app.auth.models` y luego `app.modules.<modulo>.models` en orden alfabé
 """
 
 import app.auth.models
+import app.modules.activities.models
 import app.modules.student_staff.models  # noqa: F401
 from app.core.database.base import Base
 
