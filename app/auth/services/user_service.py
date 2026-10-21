@@ -12,7 +12,6 @@ from app.auth.repositories import auth_repository
 from app.auth.schemas.auth_schema import (
     FirebaseUserSchema,
     RoleEnum,
-    StudentStatusEnum,
     UserResponse,
 )
 from app.core.config import settings
@@ -58,7 +57,6 @@ def build_coordinator_response(
         email=user.user_email,
         name=full_name or fallback_name,
         role=RoleEnum.COORDINATOR,
-        status=None,
     )
 
 
@@ -120,12 +118,10 @@ async def verify_user(
         return verify_coordinator_access(user, firebase_user.name)
 
     # 4. Flujo Laborante (@ufromail.cl) - Segmentación
-    # En esta fase se devuelve el esquema inicial para laborante
     return UserResponse(
         email=firebase_user.email,
         name=firebase_user.name,
         role=RoleEnum.STUDENT_STAFF,
-        status=StudentStatusEnum.WITHOUT_PROFILE,
     )
 
 
