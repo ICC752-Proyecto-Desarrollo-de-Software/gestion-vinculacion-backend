@@ -1,0 +1,420 @@
+"""Servicio de lógica de negocio para la gestión de actividades de vinculación.
+
+Orquesta el modelo híbrido entre PostgreSQL (persistencia relacional, tipos, estados, pagos)
+y Google Calendar API (títulos, descripciones, ubicaciones y eventos de calendario).
+Diseñado modularmente con funciones privadas de propósito único y documentación detallada.
+"""
+
+from datetime import datetime
+
+from fastapi import HTTPException, status
+from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.models.coordinator_model import Coordinator
+from app.auth.models.user_model import User
+from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.modules.activities.models.activity_model import (
+    Activity,
+    ActivityStatus,
+    ActivityType,
+)
+from app.modules.activities.repositories.activity_repository import ActivityRepository
+from app.modules.activities.schemas.activity_schema import (
+    ActivityCreate,
+    ActivityListResponse,
+    ActivityResponse,
+    ActivityUpdate,
+)
+from app.shared.calendar.schemas.calendar_schema import (
+    CalendarEventCreate,
+    CalendarEventResponse,
+    CalendarEventUpdate,
+)
+from app.shared.calendar.services.calendar_service import CalendarService
+
+
+async def _resolve_coordinator_id(db: AsyncSession, user: FirebaseUserSchema) -> int:
+
+    """Obtiene el identificador numérico de coordinador para el usuario autenticado.
+
+    Args:
+        db (AsyncSession): Sesión activa de base de datos.
+        user (FirebaseUserSchema): Usuario autenticado proveniente del guard.
+
+    Returns:
+        int: `id_coordinator` asociado al usuario.
+
+    Raises:
+        HTTPException: Si el usuario no tiene perfil de coordinador registrado.
+    """
+    stmt = (
+        select(Coordinator.id_coordinator)
+        .join(User, Coordinator.coordinator_id_user == User.id_user)
+        .where(User.user_email == user.email)
+    )
+    result = await db.execute(stmt)
+    coordinator_id = result.scalar_one_or_none()
+
+    if coordinator_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"El usuario con correo {user.email} no cuenta con perfil de coordinador activo.",
+        )
+    return coordinator_id
+
+
+def _build_calendar_create_dto(data: ActivityCreate) -> CalendarEventCreate:
+    """Construye el DTO para registrar el evento en Google Calendar.
+
+    Args:
+        data (ActivityCreate): Datos de entrada de la actividad.
+
+    Returns:
+        CalendarEventCreate: DTO listo para consumir por CalendarService.
+    """
+    return CalendarEventCreate(
+        summary=data.title,
+        description=data.description,
+        location=data.location,
+        start_time=data.start_datetime,
+        end_time=data.end_datetime,
+        attendees=data.attendees,
+    )
+
+
+def _build_calendar_update_dto(data: ActivityUpdate) -> CalendarEventUpdate:
+    """Construye el DTO para la actualización parcial de un evento en Google Calendar.
+
+    Args:
+        data (ActivityUpdate): Campos modificados de la actividad.
+
+    Returns:
+        CalendarEventUpdate: DTO con los campos que deben sincronizarse con Calendar.
+    """
+    return CalendarEventUpdate(
+        summary=data.title,
+        description=data.description,
+        location=data.location,
+        start_time=data.start_datetime,
+        end_time=data.end_datetime,
+        attendees=data.attendees,
+    )
+
+
+def _apply_updates_to_orm(activity: Activity, data: ActivityUpdate) -> None:
+    """Aplica las modificaciones escalares a la entidad ORM Activity.
+
+    Args:
+        activity (Activity): Instancia ORM a modificar.
+        data (ActivityUpdate): Payload con los valores nuevos.
+    """
+    if data.start_datetime is not None:
+        activity.activity_start_datetime = data.start_datetime
+    if data.end_datetime is not None:
+        activity.activity_end_datetime = data.end_datetime
+    if data.activity_type is not None:
+        activity.activity_type = data.activity_type
+    if data.activity_status is not None:
+        activity.activity_status = data.activity_status
+    if data.activity_payment is not None:
+        activity.activity_payment = data.activity_payment
+
+
+def _build_activity_response(
+    activity: Activity,
+    calendar_event: CalendarEventResponse | None = None,
+) -> ActivityResponse:
+    """Combina los datos de la base de datos y Google Calendar en un DTO unificado.
+
+    Args:
+        activity (Activity): Fila de la actividad en PostgreSQL.
+        calendar_event (CalendarEventResponse | None): Evento recuperado de Google Calendar.
+
+    Returns:
+        ActivityResponse: Respuesta completa con datos relacionales y visuales.
+    """
+    coordinator_name = None
+    coordinator_email = None
+
+    if activity.coordinator and activity.coordinator.user:
+        user = activity.coordinator.user
+        coordinator_name = f"{user.user_name} {user.user_lastname}".strip()
+        coordinator_email = user.user_email
+
+    title = calendar_event.summary if calendar_event else f"Actividad ({activity.activity_type.value})"
+    description = calendar_event.description if calendar_event else None
+    location = calendar_event.location if calendar_event else None
+    html_link = calendar_event.html_link if calendar_event else None
+    attendees = calendar_event.attendees if calendar_event else []
+
+    return ActivityResponse(
+        id_activity=activity.id_activity,
+        title=title,
+        description=description,
+        location=location,
+        start_datetime=activity.activity_start_datetime,
+        end_datetime=activity.activity_end_datetime,
+        activity_type=activity.activity_type,
+        activity_status=activity.activity_status,
+        activity_payment=activity.activity_payment,
+        id_coordinator=activity.activity_id_coordinator,
+        coordinator_name=coordinator_name,
+        coordinator_email=coordinator_email,
+        html_link=html_link,
+        attendees=attendees,
+    )
+
+
+class ActivityService:
+    """Servicio para orquestar la gestión híbrida de actividades de vinculación."""
+
+    def __init__(self, db: AsyncSession, calendar_service: CalendarService) -> None:
+        """Inicializa el servicio con sesión de base de datos y cliente de calendario.
+
+        Args:
+            db (AsyncSession): Sesión asíncrona de base de datos.
+            calendar_service (CalendarService): Cliente adaptador de Google Calendar.
+        """
+        self.db = db
+        self.calendar_service = calendar_service
+        self.repository = ActivityRepository(db)
+
+    async def create_activity(
+        self,
+        data: ActivityCreate,
+        user: FirebaseUserSchema,
+    ) -> ActivityResponse:
+        """Crea una nueva actividad registrándola primero en Calendar y luego en PostgreSQL.
+
+        Aplica la regla de negocio: si no se crea en Google Calendar, no se persiste en PostgreSQL.
+
+        Args:
+            data (ActivityCreate): Datos de la actividad a crear.
+            user (FirebaseUserSchema): Coordinador autenticado que ejecuta la acción.
+
+        Returns:
+            ActivityResponse: Actividad creada combinando datos relacionales y de calendario.
+
+        Raises:
+            HTTPException: 502 si falla la creación en Google Calendar.
+        """
+        coordinator_id = await _resolve_coordinator_id(self.db, user)
+
+        # 1. Crear primero el evento en Google Calendar
+        calendar_dto = _build_calendar_create_dto(data)
+        try:
+            created_event = self.calendar_service.create_event(calendar_dto)
+        except RuntimeError as exc:
+            logger.error(f"Fallo al registrar evento en Google Calendar: {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"No se pudo crear la actividad en Google Calendar: {exc}",
+            ) from exc
+
+        # 2. Persistir en PostgreSQL usando el ID retornado por Google Calendar
+        new_activity = Activity(
+            id_activity=created_event.id,
+            activity_start_datetime=data.start_datetime,
+            activity_end_datetime=data.end_datetime,
+            activity_type=data.activity_type,
+            activity_status=ActivityStatus.SCHEDULED,
+            activity_payment=data.activity_payment,
+            activity_id_coordinator=coordinator_id,
+        )
+
+        try:
+            saved_activity = await self.repository.create(new_activity)
+            # Recargar con relaciones para la respuesta
+            loaded = await self.repository.get_by_id(saved_activity.id_activity)
+            return _build_activity_response(loaded or saved_activity, created_event)
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.error(f"Error al guardar la actividad en PostgreSQL tras crear en Calendar: {exc}")
+            # Intentar rollback de Calendar para evitar eventos huérfanos
+            try:
+                self.calendar_service.delete_event(created_event.id)
+            except (RuntimeError, ValueError, OSError) as rollback_exc:
+                logger.warning(f"No se pudo compensar la creación en Calendar: {rollback_exc}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Fallo al persistir la actividad en base de datos.",
+            ) from exc
+
+    async def get_activity(self, activity_id: str) -> ActivityResponse:
+        """Recupera el detalle de una actividad desde PostgreSQL enriquecida con Calendar.
+
+        Args:
+            activity_id (str): Identificador único de la actividad.
+
+        Returns:
+            ActivityResponse: Detalle de la actividad encontrada.
+
+        Raises:
+            HTTPException: 404 si la actividad no existe en la base de datos.
+        """
+        activity = await self.repository.get_by_id(activity_id)
+        if not activity:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La actividad con identificador '{activity_id}' no existe.",
+            )
+
+        calendar_event = None
+        try:
+            calendar_event = self.calendar_service.get_event(activity_id)
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.warning(
+                f"No se pudo recuperar metadata visual de Calendar para actividad {activity_id}: {exc}"
+            )
+
+        return _build_activity_response(activity, calendar_event)
+
+    async def list_activities(
+        self,
+        time_min: datetime | None = None,
+        time_max: datetime | None = None,
+        activity_type: ActivityType | None = None,
+        activity_status: ActivityStatus | None = None,
+        id_coordinator: int | None = None,
+    ) -> ActivityListResponse:
+        """Lista actividades registradas en PostgreSQL cruzándolas con Google Calendar.
+
+        Args:
+            time_min (datetime | None): Filtro de fecha y hora mínima de inicio.
+            time_max (datetime | None): Filtro de fecha y hora máxima de término.
+            activity_type (ActivityType | None): Filtro por tipo de actividad.
+            activity_status (ActivityStatus | None): Filtro por estado.
+            id_coordinator (int | None): Filtro por coordinador responsable.
+
+        Returns:
+            ActivityListResponse: Colección de actividades encontradas.
+        """
+        activities = await self.repository.list_activities(
+            time_min=time_min,
+            time_max=time_max,
+            activity_type=activity_type,
+            activity_status=activity_status,
+            id_coordinator=id_coordinator,
+        )
+
+        # Consultar eventos de Google Calendar para enriquecer en bloque
+        calendar_events_map: dict[str, CalendarEventResponse] = {}
+        try:
+            cal_res = self.calendar_service.list_events(
+                time_min=time_min,
+                time_max=time_max,
+                max_results=250,
+            )
+            calendar_events_map = {e.id: e for e in cal_res.items}
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.warning(f"No se pudieron cargar eventos en lote desde Google Calendar: {exc}")
+
+
+        items = [
+            _build_activity_response(act, calendar_events_map.get(act.id_activity))
+            for act in activities
+        ]
+        return ActivityListResponse(items=items, total_count=len(items))
+
+    async def update_activity(
+        self,
+        activity_id: str,
+        data: ActivityUpdate,
+    ) -> ActivityResponse:
+        """Actualiza parcialmente una actividad tanto en Google Calendar como en PostgreSQL.
+
+        Args:
+            activity_id (str): Identificador de la actividad a modificar.
+            data (ActivityUpdate): Campos a actualizar.
+
+        Returns:
+            ActivityResponse: Entidad modificada resultante.
+
+        Raises:
+            HTTPException: 404 si la actividad no existe, o 502 si Calendar rechaza la edición.
+        """
+        activity = await self.repository.get_by_id(activity_id)
+        if not activity:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La actividad con identificador '{activity_id}' no existe.",
+            )
+
+        # 1. Actualizar en Google Calendar si hay campos visuales/temporales enviados
+        updated_calendar_event = None
+        has_calendar_fields = any(
+            val is not None
+            for val in [
+                data.title,
+                data.description,
+                data.location,
+                data.start_datetime,
+                data.end_datetime,
+                data.attendees,
+            ]
+        )
+
+        if has_calendar_fields:
+            cal_update = _build_calendar_update_dto(data)
+            try:
+                updated_calendar_event = self.calendar_service.update_event(
+                    event_id=activity_id,
+                    event_data=cal_update,
+                )
+            except RuntimeError as exc:
+                logger.error(f"Fallo al actualizar evento en Google Calendar: {exc}")
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Error al actualizar la actividad en Google Calendar: {exc}",
+                ) from exc
+
+        # 2. Actualizar en PostgreSQL
+        _apply_updates_to_orm(activity, data)
+        updated_activity = await self.repository.update(activity)
+
+        # Si no hubo llamada a Calendar para actualizar, obtener estado actual
+        if updated_calendar_event is None:
+            try:
+                updated_calendar_event = self.calendar_service.get_event(activity_id)
+            except (RuntimeError, ValueError, OSError):
+                pass
+
+        return _build_activity_response(updated_activity, updated_calendar_event)
+
+    async def cancel_activity(self, activity_id: str) -> dict[str, str]:
+        """Aplica la cancelación lógica en PostgreSQL y elimina el evento en Google Calendar.
+
+        Protege las relaciones de convocatorias y respaldo de pago a laborantes en PostgreSQL.
+
+        Args:
+            activity_id (str): Identificador de la actividad.
+
+        Returns:
+            dict[str, str]: Mensaje confirmando la cancelación exitosa.
+
+        Raises:
+            HTTPException: 404 si la actividad no existe.
+        """
+        activity = await self.repository.get_by_id(activity_id)
+        if not activity:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La actividad con identificador '{activity_id}' no existe.",
+            )
+
+        # 1. Intentar eliminar en Google Calendar (no bloqueante si ya fue borrado)
+        try:
+            self.calendar_service.delete_event(activity_id)
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.warning(
+                f"Aviso: no se pudo eliminar el evento {activity_id} de Google Calendar (puede ya haber sido removido): {exc}"
+            )
+
+
+        # 2. Cancelación lógica en PostgreSQL
+        await self.repository.update_status(activity, ActivityStatus.CANCELLED)
+        return {
+            "status": "success",
+            "message": f"Actividad {activity_id} cancelada exitosamente.",
+        }
