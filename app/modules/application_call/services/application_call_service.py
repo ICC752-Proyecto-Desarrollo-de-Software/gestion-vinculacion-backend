@@ -315,7 +315,7 @@ class ApplicationCallService:
         response.counts = await self._get_counts(call.id_call)
         return response
 
-    async def postular(
+    async def create_application(
         self,
         firebase_user: FirebaseUserSchema,
         call_id: int,
@@ -382,7 +382,7 @@ class ApplicationCallService:
         application = await self._get_application_or_404(application.id_application)
         return self._build_application_response(application)
 
-    async def list_postulaciones(self, call_id: int) -> list[CallApplicationResponse]:
+    async def list_applications(self, call_id: int) -> list[CallApplicationResponse]:
         """Lista las postulaciones de una convocatoria ordenadas por llegada.
 
         Args:
