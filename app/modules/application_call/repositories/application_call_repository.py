@@ -1,0 +1,410 @@
+"""Repositorio de acceso a datos para el módulo application_call.
+
+Contiene exclusivamente operaciones sobre los modelos de SQLAlchemy.
+No contiene lógica de negocio ni dependencias de capas superiores.
+El commit/rollback lo controla el servicio.
+"""
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.auth.models.user_model import User
+from app.modules.activities.models.activity_model import Activity
+from app.modules.application_call.models.activity_staff_model import ActivityStaff
+from app.modules.application_call.models.application_call_degree_model import (
+    ApplicationCallDegree,
+)
+from app.modules.application_call.models.application_call_model import (
+    ApplicationCall,
+    CallStatus,
+)
+from app.modules.application_call.models.call_application_model import (
+    ApplicationStatus,
+    CallApplication,
+)
+from app.modules.student_staff.models.degree_model import Degree
+from app.modules.student_staff.models.student_staff_model import StudentStaff
+
+# --------------------------------------------------------------------------
+# Convocatorias
+# --------------------------------------------------------------------------
+
+
+async def get_call_by_id(
+    session: AsyncSession, call_id: int
+) -> ApplicationCall | None:
+    """Obtiene una convocatoria por su ID cargando sus carreras destinatarias.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+
+    Returns:
+        ApplicationCall | None: Instancia con carreras cargadas o None si no existe.
+    """
+    stmt = (
+        select(ApplicationCall)
+        .options(
+            selectinload(ApplicationCall.degrees).selectinload(
+                ApplicationCallDegree.degree
+            )
+        )
+        .where(ApplicationCall.id_call == call_id)
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def create_call(
+    session: AsyncSession, activity_id: str
+) -> ApplicationCall:
+    """Crea una convocatoria para una actividad (estado por defecto: abierta).
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad convocada.
+
+    Returns:
+        ApplicationCall: Convocatoria creada (sin confirmar en BD).
+    """
+    call = ApplicationCall(call_id_activity=activity_id)
+    session.add(call)
+    await session.flush()
+    return call
+
+
+async def create_call_degree(
+    session: AsyncSession, call_id: int, degree_id: int
+) -> ApplicationCallDegree:
+    """Registra una carrera destinataria de una convocatoria.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+        degree_id (int): Identificador de la carrera habilitada.
+
+    Returns:
+        ApplicationCallDegree: Fila de la relación N:N (sin confirmar en BD).
+    """
+    call_degree = ApplicationCallDegree(
+        call_degree_id_call=call_id,
+        call_degree_id_degree=degree_id,
+    )
+    session.add(call_degree)
+    await session.flush()
+    return call_degree
+
+
+async def list_degree_ids_by_call(
+    session: AsyncSession, call_id: int
+) -> list[int]:
+    """Lista los IDs de las carreras destinatarias de una convocatoria.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+
+    Returns:
+        list[int]: IDs de las carreras; vacío si la convocatoria es para todas.
+    """
+    stmt = select(ApplicationCallDegree.call_degree_id_degree).where(
+        ApplicationCallDegree.call_degree_id_call == call_id
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def update_call_status(
+    session: AsyncSession, call: ApplicationCall, new_status: CallStatus
+) -> ApplicationCall:
+    """Actualiza el estado de una convocatoria (abierta → cerrada).
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call (ApplicationCall): Convocatoria a actualizar.
+        new_status (CallStatus): Nuevo estado.
+
+    Returns:
+        ApplicationCall: Instancia actualizada (sin confirmar en BD).
+    """
+    call.call_status = new_status
+    await session.flush()
+    return call
+
+
+# --------------------------------------------------------------------------
+# Validaciones de foráneas
+# --------------------------------------------------------------------------
+
+
+async def get_activity_by_id(
+    session: AsyncSession, activity_id: str
+) -> Activity | None:
+    """Obtiene una actividad por su ID (String(1024), id de Google Calendar).
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+
+    Returns:
+        Activity | None: Actividad encontrada o None si no existe.
+    """
+    stmt = select(Activity).where(Activity.id_activity == activity_id)
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def get_degrees_by_ids(
+    session: AsyncSession, degree_ids: list[int]
+) -> list[Degree]:
+    """Obtiene las carreras que existen de una lista de IDs.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        degree_ids (list[int]): IDs de carreras a validar.
+
+    Returns:
+        list[Degree]: Carreras encontradas (las inexistentes se omiten).
+    """
+    stmt = select(Degree).where(Degree.id_degree.in_(degree_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+# --------------------------------------------------------------------------
+# Laborante (resolución por email)
+# --------------------------------------------------------------------------
+
+
+async def get_staff_by_email(
+    session: AsyncSession, email: str
+) -> StudentStaff | None:
+    """Obtiene el perfil de laborante a través del correo institucional del usuario.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        email (str): Correo del laborante.
+
+    Returns:
+        StudentStaff | None: Instancia del laborante o None si no existe.
+    """
+    stmt = (
+        select(StudentStaff)
+        .join(StudentStaff.user)
+        .options(
+            selectinload(StudentStaff.degree),
+            selectinload(StudentStaff.user),
+        )
+        .where(User.user_email == email)
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+# --------------------------------------------------------------------------
+# Postulaciones
+# --------------------------------------------------------------------------
+
+
+async def get_application_by_call_and_staff(
+    session: AsyncSession, call_id: int, staff_id: int
+) -> CallApplication | None:
+    """Obtiene la postulación de un laborante en una convocatoria específica.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+        staff_id (int): Identificador del laborante.
+
+    Returns:
+        CallApplication | None: Postulación encontrada o None si no existe.
+    """
+    stmt = select(CallApplication).where(
+        CallApplication.application_id_call == call_id,
+        CallApplication.application_id_staff == staff_id,
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def create_application(
+    session: AsyncSession,
+    call_id: int,
+    staff_id: int,
+    status: ApplicationStatus,
+) -> CallApplication:
+    """Crea una postulación de un laborante a una convocatoria.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+        staff_id (int): Identificador del laborante.
+        status (ApplicationStatus): Respuesta del laborante (aceptada o rechazada).
+
+    Returns:
+        CallApplication: Postulación creada (sin confirmar en BD).
+    """
+    application = CallApplication(
+        application_id_call=call_id,
+        application_id_staff=staff_id,
+        application_status=status,
+    )
+    session.add(application)
+    await session.flush()
+    return application
+
+
+async def refresh_application_response(
+    session: AsyncSession,
+    application: CallApplication,
+    new_status: ApplicationStatus,
+) -> CallApplication:
+    """Actualiza la respuesta de un laborante y refresca su timestamp de llegada.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        application (CallApplication): Postulación a actualizar.
+        new_status (ApplicationStatus): Nueva respuesta (aceptada o rechazada).
+
+    Returns:
+        CallApplication: Instancia actualizada (sin confirmar en BD).
+    """
+    application.application_status = new_status
+    application.application_responded_at = func.now()
+    await session.flush()
+    return application
+
+
+async def list_applications_by_call(
+    session: AsyncSession, call_id: int
+) -> list[CallApplication]:
+    """Lista las postulaciones de una convocatoria con datos del laborante, ordenadas por llegada.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+
+    Returns:
+        list[CallApplication]: Postulaciones ordenadas por application_responded_at ASC.
+    """
+    stmt = (
+        select(CallApplication)
+        .join(CallApplication.student_staff)
+        .join(StudentStaff.user)
+        .join(StudentStaff.degree)
+        .options(
+            selectinload(CallApplication.student_staff).selectinload(
+                StudentStaff.user
+            ),
+            selectinload(CallApplication.student_staff).selectinload(
+                StudentStaff.degree
+            ),
+        )
+        .where(CallApplication.application_id_call == call_id)
+        .order_by(CallApplication.application_responded_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_application_by_id(
+    session: AsyncSession, application_id: int
+) -> CallApplication | None:
+    """Obtiene una postulación por su ID con datos del laborante.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        application_id (int): Identificador de la postulación.
+
+    Returns:
+        CallApplication | None: Postulación encontrada o None si no existe.
+    """
+    stmt = (
+        select(CallApplication)
+        .join(CallApplication.student_staff)
+        .join(StudentStaff.user)
+        .join(StudentStaff.degree)
+        .options(
+            selectinload(CallApplication.student_staff).selectinload(
+                StudentStaff.user
+            ),
+            selectinload(CallApplication.student_staff).selectinload(
+                StudentStaff.degree
+            ),
+        )
+        .where(CallApplication.id_application == application_id)
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def update_application_status(
+    session: AsyncSession,
+    application: CallApplication,
+    new_status: ApplicationStatus,
+) -> CallApplication:
+    """Actualiza el estado de una postulación (transiciones del diagrama).
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        application (CallApplication): Postulación a actualizar.
+        new_status (ApplicationStatus): Nuevo estado.
+
+    Returns:
+        CallApplication: Instancia actualizada (sin confirmar en BD).
+    """
+    application.application_status = new_status
+    await session.flush()
+    return application
+
+
+async def count_applications_by_call(
+    session: AsyncSession, call_id: int
+) -> dict[str, int]:
+    """Cuenta las postulaciones de una convocatoria agrupadas por estado.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_id (int): Identificador de la convocatoria.
+
+    Returns:
+        dict[str, int]: Conteo por estado; las claves sin postulaciones no aparecen.
+    """
+    stmt = (
+        select(
+            CallApplication.application_status,
+            func.count().label("total"),
+        )
+        .where(CallApplication.application_id_call == call_id)
+        .group_by(CallApplication.application_status)
+    )
+    result = await session.execute(stmt)
+    return {str(status.value): total for status, total in result.all()}
+
+
+# --------------------------------------------------------------------------
+# Selección (activity_staff)
+# --------------------------------------------------------------------------
+
+
+async def create_activity_staff(
+    session: AsyncSession, activity_id: str, staff_id: int
+) -> ActivityStaff:
+    """Registra a un laborante como participante de una actividad.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad (id Google Calendar).
+        staff_id (int): Identificador del laborante seleccionado.
+
+    Returns:
+        ActivityStaff: Registro de participación creado (sin confirmar en BD).
+    """
+    participation = ActivityStaff(
+        act_staff_id_activity=activity_id,
+        act_staff_id_staff=staff_id,
+    )
+    session.add(participation)
+    await session.flush()
+    return participation
