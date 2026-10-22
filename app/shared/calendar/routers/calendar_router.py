@@ -1,29 +1,53 @@
 """Router de endpoints REST para el servicio compartido de Google Calendar.
-Permite consultar, programar, modificar y cancelar eventos de actividades
-en Google Calendar con control de acceso basado en roles (RBAC).
+
+Gestiona el monitoreo de salud del servicio de Google Calendar y actúa como receptor
+de notificaciones push (webhooks) y administración de canales de sincronización.
 """
 
-from datetime import datetime
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    status,
+)
+from loguru import logger
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-
-from app.auth.guards.auth_guard import auth_guard
+from app.auth.guards.auth_guard import coordinator_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.core.config import settings
+from app.core.database.session import get_db
 from app.shared.calendar.schemas.calendar_schema import (
-    CalendarEventCreate,
-    CalendarEventListResponse,
-    CalendarEventResponse,
-    CalendarEventUpdate,
+    CalendarStopWatchRequest,
+    CalendarWatchResponse,
 )
 from app.shared.calendar.services.calendar_service import (
     CalendarService,
     get_calendar_service,
 )
+from app.shared.calendar.services.calendar_sync_service import CalendarSyncService
 
 router = APIRouter(
     prefix="/calendar",
     tags=["Calendario"],
 )
+
+
+async def _run_background_sync(calendar_service: CalendarService) -> None:
+    """Ejecuta la reconciliación de eventos en background abriendo una sesión limpia de BD.
+
+    Args:
+        calendar_service (CalendarService): Instancia del cliente de Google Calendar.
+    """
+    async for db in get_db():
+        sync_svc = CalendarSyncService(db, calendar_service)
+        try:
+            await sync_svc.process_notification()
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.error(f"Error en tarea en segundo plano de sincronización: {exc}")
+        break
+
 
 
 @router.get(
@@ -48,152 +72,93 @@ async def calendar_status(
         }
 
 
-@router.get(
-    "/events",
-    response_model=CalendarEventListResponse,
+@router.post(
+    "/notifications",
     status_code=status.HTTP_200_OK,
-    summary="Listar eventos programados en Google Calendar",
+    summary="Webhook receptor de notificaciones push de Google Calendar",
 )
-async def list_events(
-    time_min: datetime | None = Query(
-        default=None,
-        description="Fecha y hora mínima de inicio para filtrar eventos (formato ISO 8601).",
-    ),
-    time_max: datetime | None = Query(
-        default=None,
-        description="Fecha y hora máxima de término para filtrar eventos (formato ISO 8601).",
-    ),
-    max_results: int = Query(
-        default=50,
-        ge=1,
-        le=250,
-        description="Cantidad máxima de eventos a recuperar.",
-    ),
-    user: FirebaseUserSchema = Depends(auth_guard),
-    service: CalendarService = Depends(get_calendar_service),
-) -> CalendarEventListResponse:
-    """Obtiene la lista de eventos agendados en Google Calendar.
-    Accesible para todos los usuarios autenticados (coordinadores y laborantes).
+async def receive_calendar_notifications(
+    background_tasks: BackgroundTasks,
+    x_goog_channel_id: str | None = Header(default=None, alias="X-Goog-Channel-ID"),
+
+    x_goog_channel_token: str | None = Header(default=None, alias="X-Goog-Channel-Token"),
+    x_goog_resource_state: str | None = Header(default=None, alias="X-Goog-Resource-State"),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+) -> dict[str, str]:
+    """Recibe pings de Google Calendar ante cambios de eventos.
+
+    Valida el token de seguridad del canal. Si el estado es 'sync', responde 200 inmediatamente.
+    Si el estado es 'exists' o 'not_exists', responde 200 y encola la reconciliación en background.
     """
+    # 1. Validar token de seguridad si está configurado en las variables de entorno
+    if (
+        settings.GOOGLE_CALENDAR_WEBHOOK_SECRET
+        and x_goog_channel_token != settings.GOOGLE_CALENDAR_WEBHOOK_SECRET
+    ):
+        logger.warning(
+            f"Intento de notificación push con token inválido: '{x_goog_channel_token}'"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token de verificación de canal inválido.",
+        )
+
+    logger.info(
+        f"Notificación recibida de Google Calendar: Canal={x_goog_channel_id}, Estado={x_goog_resource_state}"
+    )
+
+    # 2. Handshake de confirmación inicial de Google Calendar
+    if x_goog_resource_state == "sync":
+        return {"status": "ok", "message": "Canal verificado exitosamente."}
+
+    # 3. Encolar procesamiento en segundo plano para responder de inmediato a Google
+    background_tasks.add_task(_run_background_sync, calendar_service)
+    return {"status": "queued", "message": "Sincronización encolada en segundo plano."}
+
+
+@router.post(
+    "/watch",
+    response_model=CalendarWatchResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Iniciar suscripción a notificaciones push (Solo Coordinador)",
+)
+async def start_calendar_watch(
+    callback_url: str,
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+) -> CalendarWatchResponse:
+    """Registra un canal de notificaciones push en Google Calendar apuntando a callback_url."""
     try:
-        return service.list_events(
-            time_min=time_min,
-            time_max=time_max,
-            max_results=max_results,
+        return calendar_service.watch_events(
+            callback_url=callback_url,
+            token=settings.GOOGLE_CALENDAR_WEBHOOK_SECRET,
         )
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
-
-
-@router.get(
-    "/events/{event_id}",
-    response_model=CalendarEventResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Obtener detalle de un evento específico en Google Calendar",
-)
-async def get_event(
-    event_id: str,
-    user: FirebaseUserSchema = Depends(auth_guard),
-    service: CalendarService = Depends(get_calendar_service),
-) -> CalendarEventResponse:
-    """Recupera la información completa de un evento de Google Calendar mediante su ID."""
-    try:
-        return service.get_event(event_id=event_id)
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
 
 
 @router.post(
-    "/events",
-    response_model=CalendarEventResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Crear un nuevo evento en Google Calendar para una actividad (Solo Coordinador)",
-)
-async def create_event(
-    event_data: CalendarEventCreate,
-    coordinator: FirebaseUserSchema = Depends(auth_guard),
-    service: CalendarService = Depends(get_calendar_service),
-) -> CalendarEventResponse:
-    """Registra una actividad en el calendario de Google Calendar y opcionalmente
-    notifica a los participantes/laborantes asignados.
-    Requiere rol de Coordinador.
-    """
-    if event_data.end_time <= event_data.start_time:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La fecha/hora de término debe ser posterior a la fecha/hora de inicio.",
-        )
-
-    try:
-        return service.create_event(event_data=event_data)
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
-
-
-@router.patch(
-    "/events/{event_id}",
-    response_model=CalendarEventResponse,
+    "/stop-watch",
     status_code=status.HTTP_200_OK,
-    summary="Actualizar un evento existente en Google Calendar (Solo Coordinador)",
+    summary="Detener una suscripción activa a notificaciones push (Solo Coordinador)",
 )
-async def update_event(
-    event_id: str,
-    event_data: CalendarEventUpdate,
-    coordinator: FirebaseUserSchema = Depends(auth_guard),
-    service: CalendarService = Depends(get_calendar_service),
-) -> CalendarEventResponse:
-    """Modifica fecha, horario, ubicación o asistentes de una actividad programada.
-    Requiere rol de Coordinador.
-    """
-    if (
-        event_data.start_time is not None
-        and event_data.end_time is not None
-        and event_data.end_time <= event_data.start_time
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La fecha/hora de término debe ser posterior a la fecha/hora de inicio.",
-        )
-
+async def stop_calendar_watch(
+    payload: CalendarStopWatchRequest,
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+) -> dict[str, str]:
+    """Detiene la recepción de notificaciones push para un canal específico."""
     try:
-        return service.update_event(
-            event_id=event_id,
-            event_data=event_data,
+        calendar_service.stop_watch(
+            channel_id=payload.channel_id,
+            resource_id=payload.resource_id,
         )
-    except RuntimeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
-
-
-@router.delete(
-    "/events/{event_id}",
-    status_code=status.HTTP_200_OK,
-    summary="Eliminar/cancelar un evento en Google Calendar (Solo Coordinador)",
-)
-async def delete_event(
-    event_id: str,
-    coordinator: FirebaseUserSchema = Depends(auth_guard),
-    service: CalendarService = Depends(get_calendar_service),
-) -> dict:
-    """Cancela y elimina un evento de Google Calendar.
-    Requiere rol de Coordinador.
-    """
-    try:
-        service.delete_event(event_id=event_id)
         return {
             "status": "success",
-            "message": f"Evento {event_id} eliminado exitosamente de Google Calendar.",
+            "message": f"Canal {payload.channel_id} detenido exitosamente.",
         }
     except RuntimeError as exc:
         raise HTTPException(
