@@ -5,6 +5,7 @@ automática de actividades programadas.
 """
 
 import os
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +20,7 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventListResponse,
     CalendarEventResponse,
     CalendarEventUpdate,
+    CalendarWatchResponse,
 )
 
 CALENDAR_SCOPES = [
@@ -449,6 +451,120 @@ class CalendarService:
             raise RuntimeError(
                 f"Error al eliminar evento de Google Calendar: {exc.reason}"
             ) from exc
+
+    def watch_events(
+        self,
+        callback_url: str,
+        token: str,
+        channel_id: str | None = None,
+        calendar_id: str | None = None,
+    ) -> CalendarWatchResponse:
+        """Inicia una suscripción a notificaciones push (webhooks) en Google Calendar.
+
+        Args:
+            callback_url: URL HTTPS pública a la que Google enviará las notificaciones.
+            token: Token de verificación compartido para validar la autenticidad del webhook.
+            channel_id: Identificador único del canal (opcional, genera UUID si es None).
+            calendar_id: ID del calendario objetivo (opcional).
+
+        Returns:
+            CalendarWatchResponse: Detalles del canal registrado (channel_id, resource_id, expiration).
+
+        Raises:
+            RuntimeError: Si la API de Google Calendar rechaza la suscripción.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+        cid = channel_id or str(uuid.uuid4())
+
+        body = {
+            "id": cid,
+            "type": "web_hook",
+            "address": callback_url,
+            "token": token,
+        }
+
+        try:
+            res = client.events().watch(calendarId=target_calendar, body=body).execute()
+            logger.info(
+                f"Canal de watch {cid} registrado exitosamente para calendario {target_calendar}."
+            )
+            return CalendarWatchResponse(
+                channel_id=res["id"],
+                resource_id=res["resourceId"],
+                expiration=str(res.get("expiration")) if res.get("expiration") else None,
+            )
+        except HttpError as exc:
+            logger.error(f"Error al registrar watch en Google Calendar: {exc}")
+            raise RuntimeError(
+                f"Error al suscribir notificaciones en Google Calendar: {exc.reason}"
+            ) from exc
+
+    def stop_watch(self, channel_id: str, resource_id: str) -> bool:
+        """Detiene una suscripción activa a notificaciones push de Google Calendar.
+
+        Args:
+            channel_id: Identificador único del canal registrado.
+            resource_id: Identificador del recurso retornado al registrar el canal.
+
+        Returns:
+            bool: True si la cancelación fue exitosa.
+
+        Raises:
+            RuntimeError: Si la API de Google Calendar falla al detener el canal.
+        """
+        client = self.get_client()
+        body = {
+            "id": channel_id,
+            "resourceId": resource_id,
+        }
+        try:
+            client.channels().stop(body=body).execute()
+            logger.info(f"Canal {channel_id} detenido exitosamente en Google Calendar.")
+            return True
+        except HttpError as exc:
+            logger.error(f"Error al detener canal {channel_id}: {exc}")
+            raise RuntimeError(
+                f"Error al detener notificaciones en Google Calendar: {exc.reason}"
+            ) from exc
+
+    def list_events_incremental(
+        self,
+        sync_token: str | None = None,
+        calendar_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Consulta eventos modificados incrementalmente usando syncToken de Google Calendar.
+
+        Args:
+            sync_token: Token de sincronización previo (si es None, lista los eventos actuales).
+            calendar_id: ID del calendario objetivo.
+
+        Returns:
+            tuple[list[dict[str, Any]], str | None]: Lista de diccionarios de eventos y el nextSyncToken.
+
+        Raises:
+            RuntimeError: Si la consulta a Google Calendar falla.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+        params: dict[str, Any] = {
+            "calendarId": target_calendar,
+            "singleEvents": True,
+        }
+        if sync_token:
+            params["syncToken"] = sync_token
+
+        try:
+            events_result = client.events().list(**params).execute()
+            items = events_result.get("items", [])
+            next_sync_token = events_result.get("nextSyncToken")
+            return items, next_sync_token
+        except HttpError as exc:
+            logger.error(f"Error al listar eventos incrementalmente: {exc}")
+            raise RuntimeError(
+                f"Error al consultar cambios en Google Calendar: {exc.reason}"
+            ) from exc
+
 
 
 _service_instance = CalendarService()
