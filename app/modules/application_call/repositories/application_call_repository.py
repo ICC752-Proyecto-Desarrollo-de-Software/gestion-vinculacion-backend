@@ -56,6 +56,28 @@ async def get_call_by_id(
     return result.scalars().first()
 
 
+async def list_calls(session: AsyncSession) -> list[ApplicationCall]:
+    """Lista todas las convocatorias ordenadas por fecha de creación.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+
+    Returns:
+        list[ApplicationCall]: Convocatorias con sus carreras destinatarias cargadas.
+    """
+    stmt = (
+        select(ApplicationCall)
+        .options(
+            selectinload(ApplicationCall.degrees).selectinload(
+                ApplicationCallDegree.degree
+            )
+        )
+        .order_by(ApplicationCall.call_created_at.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def create_call(
     session: AsyncSession, activity_id: str
 ) -> ApplicationCall:

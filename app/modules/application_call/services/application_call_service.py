@@ -1,87 +1,143 @@
-"""Servicio de lógica de negocio para el módulo application_call (MAQUETA).
+"""Servicio de lógica de negocio para el módulo application_call (convocatorias).
 
-Implementación temporal en memoria (diccionarios a nivel de módulo) que simula el
-comportamiento del servicio real mientras se aprueba el esquema de base de datos:
+Implementa el flujo de postulación y selección de laborantes sobre la base de datos,
+siguiendo el flujo aprobado (docs/flujo-convocatorias.html):
 
-- Los datos viven solo durante la ejecución del proceso y se pierden al reiniciar.
-- No hay persistencia ni dependencia de SQLAlchemy/repositorios.
-- `faculty_filter` y `degree_filter` se guardan pero no se usan para derivar
-  automáticamente los invitados (por eso `ApplicationCallCreate` incluye
-  `invited_staff_ids` como dato temporal).
-- No se valida propiedad de los datos por laborante (no existe aún el vínculo
-  email/token → student_staff); se agregará con la implementación real.
+1. El coordinador abre una convocatoria para una actividad, opcionalmente
+   restringiendo las carreras destinatarias (application_call_degrees).
+2. Los laborantes habilitados postulan (aceptan o rechazan) y su respuesta
+   se guarda en call_applications con la hora de llegada.
+3. El coordinador consulta las postulaciones en orden de llegada y confirma
+   la selección en una sola transacción: los elegidos pasan a "seleccionada"
+   y se registran en activity_staff; el resto de las aceptadas pasa a
+   "en_espera" y la convocatoria se cierra.
+
+Fuera de alcance de esta tarea (ver documentación del flujo):
+- RN-01: choque de horario con class_blocks (se validará en el servicio de visibilidad).
+- Envío de correos de aviso al abrir la convocatoria.
+- Cupos por convocatoria (RN-02/RF-12): fuera del modelo aprobado.
+
+El commit/rollback lo controla este servicio: `get_db` no hace commit automático.
 """
 
-from datetime import datetime
-
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.modules.application_call.models.application_call_model import (
+    ApplicationCall,
+    CallStatus,
+)
+from app.modules.application_call.models.call_application_model import (
+    ApplicationStatus,
+    CallApplication,
+)
+from app.modules.application_call.repositories import (
+    application_call_repository,
+)
 from app.modules.application_call.schemas.application_call_schema import (
-    ApplicationAttendResponse,
-    ApplicationCallAssignResponse,
     ApplicationCallCreate,
     ApplicationCallResponse,
-    AttendCounts,
+    ApplicationStatusUpdate,
+    CallApplicationCreate,
+    CallApplicationResponse,
+    CallCounts,
+    ConfirmSelectionRequest,
 )
-
-# --------------------------------------------------------------------------
-# Estado en memoria (simula las tablas application_call y application_attend)
-# --------------------------------------------------------------------------
-_application_calls: dict[int, dict] = {}
-_application_attends: dict[int, dict] = {}
-_next_call_id = 1
-_next_attend_id = 1
+from app.modules.student_staff.models.student_staff_model import (
+    StaffStatus,
+    StudentStaff,
+)
 
 
 class ApplicationCallService:
-    """Servicio de negocio para la gestión de convocatorias (maqueta en memoria)."""
+    """Servicio de negocio para la gestión de convocatorias y postulaciones."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
 
     # --------------------------------------------------------------------------
     # Métodos privados de mapeo (DTO builders)
     # --------------------------------------------------------------------------
 
-    def _build_attend(self, attend: dict) -> ApplicationAttendResponse:
-        """Construye el DTO ApplicationAttendResponse a partir de la fila en memoria."""
-        return ApplicationAttendResponse(
-            id_attend=attend["id_attend"],
-            application_id=attend["application_id"],
-            staff_id=attend["staff_id"],
-            attend_date=attend["attend_date"],
-            approved=attend["approved"],
-        )
+    def _build_call_response(self, call: ApplicationCall) -> ApplicationCallResponse:
+        """Construye el DTO ApplicationCallResponse con sus carreras y conteos por estado.
 
-    def _build_call_response(self, call: dict) -> ApplicationCallResponse:
-        """Construye el DTO ApplicationCallResponse a partir de la fila en memoria."""
+        Args:
+            call (ApplicationCall): Convocatoria con relación `degrees` cargada.
+
+        Returns:
+            ApplicationCallResponse: DTO listo para la respuesta.
+        """
+        degree_ids = [
+            cd.call_degree_id_degree for cd in call.degrees
+        ]
         return ApplicationCallResponse(
-            id_application=call["id_application"],
-            activity_id=call["activity_id"],
-            faculty_filter=call["faculty_filter"],
-            degree_filter=call["degree_filter"],
-            created_at=call["created_at"],
-            attend_counts=self._count_attends(call["id_application"]),
+            id_call=call.id_call,
+            activity_id=call.call_id_activity,
+            call_status=call.call_status,
+            call_created_at=call.call_created_at,
+            degree_ids=degree_ids,
+            counts=CallCounts(aceptada=0, rechazada=0, seleccionada=0, en_espera=0),
+        )
+
+    def _build_application_response(
+        self, application: CallApplication
+    ) -> CallApplicationResponse:
+        """Construye el DTO CallApplicationResponse con los datos del laborante.
+
+        Args:
+            application (CallApplication): Postulación con `student_staff.user`
+                y `student_staff.degree` cargados.
+
+        Returns:
+            CallApplicationResponse: DTO listo para la respuesta.
+        """
+        staff = application.student_staff
+        user = staff.user if staff else None
+        staff_name = ""
+        if user:
+            staff_name = f"{user.user_name or ''} {user.user_lastname or ''}".strip()
+        return CallApplicationResponse(
+            id_application=application.id_application,
+            id_call=application.application_id_call,
+            staff_id=application.application_id_staff,
+            status=application.application_status,
+            responded_at=application.application_responded_at,
+            staff_name=staff_name or "Desconocido",
+            staff_email=user.user_email if user else "desconocido@ufro.cl",
+            degree_name=staff.degree.degree_name if staff and staff.degree else None,
+        )
+
+    async def _get_counts(self, call_id: int) -> CallCounts:
+        """Obtiene los conteos de postulaciones de una convocatoria por estado.
+
+        Args:
+            call_id (int): Identificador de la convocatoria.
+
+        Returns:
+            CallCounts: Conteo por cada estado; los estados sin postulaciones quedan en 0.
+        """
+        raw = await application_call_repository.count_applications_by_call(
+            self.session, call_id
+        )
+        return CallCounts(
+            aceptada=raw.get("aceptada", 0),
+            rechazada=raw.get("rechazada", 0),
+            seleccionada=raw.get("seleccionada", 0),
+            en_espera=raw.get("en_espera", 0),
         )
 
     # --------------------------------------------------------------------------
-    # Métodos privados de conteo y validación
+    # Métodos privados de obtención y validación
     # --------------------------------------------------------------------------
 
-    def _count_attends(self, call_id: int) -> AttendCounts:
-        """Cuenta los asistentes de una convocatoria por estado (pendiente/confirmado/aprobado)."""
-        counts = AttendCounts()
-        for attend in _application_attends.values():
-            if attend["application_id"] != call_id:
-                continue
-            if attend["attend_date"] is None:
-                counts.pendiente += 1
-            elif attend["approved"]:
-                counts.aprobado += 1
-            else:
-                counts.confirmado += 1
-        return counts
-
-    def _get_call_or_404(self, call_id: int) -> dict:
+    async def _get_call_or_404(self, call_id: int) -> ApplicationCall:
         """Obtiene una convocatoria por su ID o lanza 404 si no existe."""
-        call = _application_calls.get(call_id)
+        call = await application_call_repository.get_call_by_id(
+            self.session, call_id
+        )
         if not call:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -89,71 +145,161 @@ class ApplicationCallService:
             )
         return call
 
-    def _get_attend_or_404(self, attend_id: int) -> dict:
-        """Obtiene un asistente por su ID o lanza 404 si no existe."""
-        attend = _application_attends.get(attend_id)
-        if not attend:
+    async def _get_application_or_404(self, application_id: int) -> CallApplication:
+        """Obtiene una postulación por su ID o lanza 404 si no existe."""
+        application = await application_call_repository.get_application_by_id(
+            self.session, application_id
+        )
+        if not application:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No se encontró el registro de asistencia con id {attend_id}.",
+                detail=f"No se encontró la postulación con id {application_id}.",
             )
-        return attend
+        return application
+
+    async def _resolve_staff_or_403(self, firebase_user: FirebaseUserSchema) -> StudentStaff:
+        """Resuelve el perfil de laborante del usuario autenticado por su email.
+
+        Args:
+            firebase_user (FirebaseUserSchema): Usuario autenticado con Firebase.
+
+        Returns:
+            StudentStaff: Perfil de laborante en estado aprobado.
+
+        Raises:
+            HTTPException: 403 si no tiene perfil o si su estado no es 'aprobado'.
+        """
+        staff = await application_call_repository.get_staff_by_email(
+            self.session, firebase_user.email
+        )
+        if not staff:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="El usuario no tiene un perfil de laborante registrado.",
+            )
+        if staff.staff_status != StaffStatus.APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="El perfil del laborante no está aprobado.",
+            )
+        return staff
+
+    async def _validate_open_call(self, call: ApplicationCall) -> None:
+        """Valida que la convocatoria esté abierta.
+
+        Raises:
+            HTTPException: 409 si la convocatoria está cerrada.
+        """
+        if call.call_status != CallStatus.OPEN:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="La convocatoria está cerrada; no se admiten más respuestas.",
+            )
+
+    async def _validate_population(
+        self, call: ApplicationCall, staff: StudentStaff
+    ) -> None:
+        """Valida que la carrera del laborante esté dentro de la población convocada.
+
+        Si la convocatoria no tiene filas en application_call_degrees, todas las
+        carreras pueden postular.
+
+        Raises:
+            HTTPException: 403 si la carrera del laborante no está convocada.
+        """
+        degree_ids = await application_call_repository.list_degree_ids_by_call(
+            self.session, call.id_call
+        )
+        if not degree_ids:
+            return
+        if staff.staff_id_degree not in degree_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="La carrera del laborante no está incluida en la población convocada.",
+            )
+
+    async def _validate_activity_and_degrees(self, data: ApplicationCallCreate) -> None:
+        """Valida que la actividad exista y que todas las carreras indicadas existan.
+
+        Raises:
+            HTTPException: 404 si la actividad no existe; 400 si alguna carrera no existe.
+        """
+        activity = await application_call_repository.get_activity_by_id(
+            self.session, data.activity_id
+        )
+        if not activity:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La actividad con id {data.activity_id} no existe en el sistema.",
+            )
+        if data.degree_ids:
+            found = await application_call_repository.get_degrees_by_ids(
+                self.session, data.degree_ids
+            )
+            found_ids = {d.id_degree for d in found}
+            missing = [d for d in data.degree_ids if d not in found_ids]
+            if missing:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Las carreras con id {missing} no existen en el sistema.",
+                )
 
     # --------------------------------------------------------------------------
     # Métodos públicos (Orquestadores de caso de uso)
     # --------------------------------------------------------------------------
 
-    def create_application_call(
-        self, data: ApplicationCallCreate
-    ) -> ApplicationCallResponse:
-        """Crea una convocatoria y registra a los laborantes invitados como pendientes.
+    async def create_call(self, data: ApplicationCallCreate) -> ApplicationCallResponse:
+        """Abre una convocatoria para una actividad con sus carreras destinatarias.
 
         Args:
-            data (ApplicationCallCreate): Datos de la convocatoria y lista temporal
-                de laborantes invitados.
+            data (ApplicationCallCreate): Actividad convocada y carreras opcionales.
 
         Returns:
-            ApplicationCallResponse: Convocatoria creada con sus asistentes en estado
-            'pendiente' (attend_date = None).
+            ApplicationCallResponse: Convocatoria creada en estado 'abierta'.
+
+        Raises:
+            HTTPException: 404 si la actividad no existe; 400 si una carrera no existe.
         """
-        global _next_call_id, _next_attend_id
+        await self._validate_activity_and_degrees(data)
 
-        call_id = _next_call_id
-        _next_call_id += 1
+        try:
+            call = await application_call_repository.create_call(
+                self.session, data.activity_id
+            )
+            # set(): si la lista trae IDs duplicados, se crea una sola fila por carrera.
+            for degree_id in set(data.degree_ids or []):
+                await application_call_repository.create_call_degree(
+                    self.session, call.id_call, degree_id
+                )
+            await self.session.commit()
+        except IntegrityError:
+            # UNIQUE call_id_activity: la actividad ya tiene una convocatoria.
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="La actividad ya tiene una convocatoria registrada.",
+            )
 
-        _application_calls[call_id] = {
-            "id_application": call_id,
-            "activity_id": data.activity_id,
-            "faculty_filter": data.faculty_filter,
-            "degree_filter": data.degree_filter,
-            "created_at": datetime.now(),
-        }
+        # Recarga con las carreras recién creadas para el DTO.
+        call = await self._get_call_or_404(call.id_call)
+        return self._build_call_response(call)
 
-        for staff_id in data.invited_staff_ids:
-            _application_attends[_next_attend_id] = {
-                "id_attend": _next_attend_id,
-                "application_id": call_id,
-                "staff_id": staff_id,
-                "attend_date": None,
-                "approved": False,
-            }
-            _next_attend_id += 1
-
-        return self._build_call_response(_application_calls[call_id])
-
-    def list_application_calls(self) -> list[ApplicationCallResponse]:
-        """Lista todas las convocatorias registradas con sus conteos de asistentes.
+    async def list_calls(self) -> list[ApplicationCallResponse]:
+        """Lista todas las convocatorias con sus conteos por estado.
 
         Returns:
             list[ApplicationCallResponse]: Convocatorias ordenadas por fecha de creación.
         """
-        calls = sorted(
-            _application_calls.values(), key=lambda call: call["created_at"]
-        )
-        return [self._build_call_response(call) for call in calls]
+        calls = await application_call_repository.list_calls(self.session)
+        responses = []
+        for call in calls:
+            response = self._build_call_response(call)
+            response.counts = await self._get_counts(call.id_call)
+            responses.append(response)
+        return responses
 
-    def get_application_call(self, call_id: int) -> ApplicationCallResponse:
-        """Obtiene una convocatoria por su ID con sus conteos de asistentes.
+    async def get_call(self, call_id: int) -> ApplicationCallResponse:
+        """Obtiene una convocatoria por su ID con sus conteos por estado.
 
         Args:
             call_id (int): Identificador de la convocatoria.
@@ -164,126 +310,280 @@ class ApplicationCallService:
         Raises:
             HTTPException: 404 si la convocatoria no existe.
         """
-        call = self._get_call_or_404(call_id)
-        return self._build_call_response(call)
+        call = await self._get_call_or_404(call_id)
+        response = self._build_call_response(call)
+        response.counts = await self._get_counts(call.id_call)
+        return response
 
-    def list_attends(self, call_id: int) -> list[ApplicationAttendResponse]:
-        """Lista los asistentes (application_attend) de una convocatoria.
+    async def postular(
+        self,
+        firebase_user: FirebaseUserSchema,
+        call_id: int,
+        data: CallApplicationCreate,
+    ) -> CallApplicationResponse:
+        """Postula (acepta o rechaza) al laborante autenticado en una convocatoria.
+
+        Si el laborante ya respondió y la convocatoria sigue abierta, se actualiza
+        su respuesta y se refresca la hora de llegada (decisión 1 del flujo).
+
+        Args:
+            firebase_user (FirebaseUserSchema): Laborante autenticado.
+            call_id (int): Identificador de la convocatoria.
+            data (CallApplicationCreate): Respuesta 'aceptada' o 'rechazada'.
+
+        Returns:
+            CallApplicationResponse: Postulación creada o actualizada.
+
+        Raises:
+            HTTPException: 404 sin convocatoria; 409 convocatoria cerrada;
+                403 sin perfil, perfil no aprobado o carrera no convocada;
+                409 por conflicto de unicidad (carrera cerró a la vez).
+        """
+        call = await self._get_call_or_404(call_id)
+        await self._validate_open_call(call)
+        staff = await self._resolve_staff_or_403(firebase_user)
+        await self._validate_population(call, staff)
+
+        new_status = ApplicationStatus(data.status)
+        try:
+            existing = await application_call_repository.get_application_by_call_and_staff(
+                self.session, call_id, staff.id_staff
+            )
+            if existing:
+                if existing.application_status not in (
+                    ApplicationStatus.ACCEPTED,
+                    ApplicationStatus.REJECTED,
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "La postulación ya fue gestionada por el coordinador; "
+                            "no se puede cambiar la respuesta."
+                        ),
+                    )
+                application = (
+                    await application_call_repository.refresh_application_response(
+                        self.session, existing, new_status
+                    )
+                )
+            else:
+                application = await application_call_repository.create_application(
+                    self.session, call_id, staff.id_staff, new_status
+                )
+            await self.session.commit()
+        except IntegrityError:
+            # Otra petición creó la fila a la vez (UNIQUE call+staff).
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ya existe una postulación de este laborante en la convocatoria.",
+            )
+
+        application = await self._get_application_or_404(application.id_application)
+        return self._build_application_response(application)
+
+    async def list_postulaciones(self, call_id: int) -> list[CallApplicationResponse]:
+        """Lista las postulaciones de una convocatoria ordenadas por llegada.
 
         Args:
             call_id (int): Identificador de la convocatoria.
 
         Returns:
-            list[ApplicationAttendResponse]: Asistentes de la convocatoria.
+            list[CallApplicationResponse]: Postulaciones ordenadas por
+                application_responded_at ASC (primero en responder, primero).
 
         Raises:
             HTTPException: 404 si la convocatoria no existe.
         """
-        self._get_call_or_404(call_id)
-        attends = sorted(
-            (
-                attend
-                for attend in _application_attends.values()
-                if attend["application_id"] == call_id
-            ),
-            key=lambda attend: attend["id_attend"],
+        await self._get_call_or_404(call_id)
+        applications = await application_call_repository.list_applications_by_call(
+            self.session, call_id
         )
-        return [self._build_attend(attend) for attend in attends]
+        return [self._build_application_response(app) for app in applications]
 
-    def confirm_attend(self, attend_id: int) -> ApplicationAttendResponse:
-        """Registra la confirmación de disponibilidad de un laborante (attend_date).
+    async def confirm_selection(
+        self, call_id: int, data: ConfirmSelectionRequest
+    ) -> ApplicationCallResponse:
+        """Confirma la selección de laborantes y cierra la convocatoria en una sola transacción.
 
-        En la implementación real, el guard de laborante validará que el registro
-        pertenezca al usuario autenticado; en esta maqueta solo se valida existencia.
-
-        Args:
-            attend_id (int): Identificador del registro de asistencia.
-
-        Returns:
-            ApplicationAttendResponse: Registro con la fecha de confirmación seteada.
-
-        Raises:
-            HTTPException: 404 si el registro no existe, 409 si ya fue confirmado.
-        """
-        attend = self._get_attend_or_404(attend_id)
-        if attend["attend_date"] is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="La disponibilidad de este registro ya fue confirmada.",
-            )
-
-        attend["attend_date"] = datetime.now()
-        return self._build_attend(attend)
-
-    def assign_staff(
-        self, call_id: int, staff_ids: list[int]
-    ) -> ApplicationCallAssignResponse:
-        """Acepta laborantes confirmados de una convocatoria (application_attend.approved).
-
-        Solo pueden ser aceptados laborantes que ya confirmaron su disponibilidad
-        (attend_date con valor); el resto queda como 'confirmado' para elección futura.
+        En una única transacción:
+        - Cada elegido pasa a 'seleccionada' y se registra en activity_staff (attended NULL).
+        - Las aceptadas restantes pasan a 'en_espera'.
+        - Las rechazadas no cambian.
+        - La convocatoria pasa a 'cerrada'.
 
         Args:
             call_id (int): Identificador de la convocatoria.
-            staff_ids (list[int]): Laborantes que el coordinador elige aceptar.
+            data (ConfirmSelectionRequest): IDs de las postulaciones elegidas.
 
         Returns:
-            ApplicationCallAssignResponse: Laborantes aceptados en la convocatoria.
+            ApplicationCallResponse: Convocatoria cerrada con sus conteos finales.
 
         Raises:
-            HTTPException: 404 si la convocatoria o el asistente no existe,
-                400 si el laborante no confirmó su disponibilidad.
+            HTTPException: 404 sin convocatoria; 409 si ya está cerrada;
+                400 si un ID no pertenece a la convocatoria o no es elegible;
+                409 por conflicto de unicidad en activity_staff.
         """
-        self._get_call_or_404(call_id)
+        call = await self._get_call_or_404(call_id)
+        await self._validate_open_call(call)
 
-        for staff_id in staff_ids:
-            attend = next(
-                (
-                    attend
-                    for attend in _application_attends.values()
-                    if attend["application_id"] == call_id
-                    and attend["staff_id"] == staff_id
-                ),
-                None,
-            )
-            if not attend:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=(
-                        f"El laborante con id {staff_id} no está invitado "
-                        f"a la convocatoria {call_id}."
-                    ),
-                )
-            if attend["attend_date"] is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"El laborante con id {staff_id} no confirmó su "
-                        "disponibilidad para esta convocatoria."
-                    ),
-                )
-            attend["approved"] = True
-
-        return ApplicationCallAssignResponse(
-            id_application=call_id,
-            assigned_staff_ids=list(staff_ids),
+        selected_ids = set(data.selected_ids)
+        applications = await application_call_repository.list_applications_by_call(
+            self.session, call_id
         )
+        applications_by_id = {app.id_application: app for app in applications}
 
-    def list_my_attends(self) -> list[ApplicationAttendResponse]:
-        """Lista las invitaciones de asistencia para el laborante autenticado.
+        # Validar antes de escribir: todos los IDs deben pertenecer a la convocatoria
+        # y estar en estado aceptada o seleccionada (elegible).
+        missing = selected_ids - set(applications_by_id.keys())
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Las postulaciones con id {sorted(missing)} no pertenecen "
+                    f"a la convocatoria {call_id}."
+                ),
+            )
+        ineligible = [
+            app_id
+            for app_id in selected_ids
+            if applications_by_id[app_id].application_status
+            not in (ApplicationStatus.ACCEPTED, ApplicationStatus.SELECTED)
+        ]
+        if ineligible:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Las postulaciones con id {sorted(ineligible)} no están en "
+                    "estado 'aceptada' o 'seleccionada'; no son elegibles."
+                ),
+            )
 
-        MAQUETA: sin el vínculo token → student_staff no se puede filtrar por
-        laborante, por lo que devuelve todos los registros pendientes de confirmar.
+        try:
+            for app_id in selected_ids:
+                app = applications_by_id[app_id]
+                if app.application_status != ApplicationStatus.SELECTED:
+                    await application_call_repository.update_application_status(
+                        self.session, app, ApplicationStatus.SELECTED
+                    )
+                    await application_call_repository.create_activity_staff(
+                        self.session,
+                        call.call_id_activity,
+                        app.application_id_staff,
+                    )
+
+            for app in applications:
+                if (
+                    app.id_application not in selected_ids
+                    and app.application_status == ApplicationStatus.ACCEPTED
+                ):
+                    await application_call_repository.update_application_status(
+                        self.session, app, ApplicationStatus.WAITLISTED
+                    )
+
+            await application_call_repository.update_call_status(
+                self.session, call, CallStatus.CLOSED
+            )
+            await self.session.commit()
+        except IntegrityError:
+            # Un elegido ya tenía fila en activity_staff (asignación directa previa).
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Uno de los elegidos ya estaba registrado en activity_staff "
+                    "para esta actividad; la selección fue revertida."
+                ),
+            )
+
+        call = await self._get_call_or_404(call_id)
+        response = self._build_call_response(call)
+        response.counts = await self._get_counts(call_id)
+        return response
+
+    async def update_application_status(
+        self, call_id: int, application_id: int, data: ApplicationStatusUpdate
+    ) -> CallApplicationResponse:
+        """Cambia el estado de una postulación según el diagrama de transiciones.
+
+        Transiciones permitidas:
+        - aceptada ↔ rechazada: solo mientras la convocatoria esté abierta.
+        - aceptada → seleccionada / en_espera (coordinador, con la convocatoria en cualquier estado).
+        - en_espera → seleccionada: el coordinador suma después a la lista de espera.
+        - seleccionada: sin salida en este servicio (bajas = attended false, fuera de alcance).
+
+        Al pasar a 'seleccionada' se registra la fila en activity_staff.
+
+        Args:
+            call_id (int): Identificador de la convocatoria.
+            application_id (int): Identificador de la postulación.
+            data (ApplicationStatusUpdate): Nuevo estado deseado.
 
         Returns:
-            list[ApplicationAttendResponse]: Asistentes sin confirmar (attend_date = None).
+            CallApplicationResponse: Postulación con el estado actualizado.
+
+        Raises:
+            HTTPException: 404 si convocatoria o postulación no existe; 400 si la
+                postulación no pertenece a la convocatoria o la transición no está
+                permitida; 409 si activity_staff ya tiene la fila.
         """
-        pending = sorted(
-            (
-                attend
-                for attend in _application_attends.values()
-                if attend["attend_date"] is None
-            ),
-            key=lambda attend: attend["id_attend"],
-        )
-        return [self._build_attend(attend) for attend in pending]
+        call = await self._get_call_or_404(call_id)
+        application = await self._get_application_or_404(application_id)
+
+        if application.application_id_call != call_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"La postulación con id {application_id} no pertenece "
+                    f"a la convocatoria {call_id}."
+                ),
+            )
+
+        current = application.application_status
+        new_status = data.status
+        if current == new_status:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"La postulación ya está en estado '{new_status.value}'.",
+            )
+
+        # Cambios de respuesta del laborante (aceptada ↔ rechazada): solo si está abierta.
+        changing_response = {
+            current,
+            new_status,
+        } <= {ApplicationStatus.ACCEPTED, ApplicationStatus.REJECTED}
+        if changing_response:
+            await self._validate_open_call(call)
+
+        # Transiciones del coordinador permitidas.
+        allowed_transitions = {
+            (ApplicationStatus.ACCEPTED, ApplicationStatus.SELECTED),
+            (ApplicationStatus.ACCEPTED, ApplicationStatus.WAITLISTED),
+            (ApplicationStatus.WAITLISTED, ApplicationStatus.SELECTED),
+        }
+        if not changing_response and (current, new_status) not in allowed_transitions:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Transición no permitida: de '{current.value}' a '{new_status.value}'."
+                ),
+            )
+
+        try:
+            updated = await application_call_repository.update_application_status(
+                self.session, application, new_status
+            )
+            if new_status == ApplicationStatus.SELECTED:
+                await application_call_repository.create_activity_staff(
+                    self.session, call.call_id_activity, application.application_id_staff
+                )
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El laborante ya estaba registrado en activity_staff para esta actividad.",
+            )
+
+        updated = await self._get_application_or_404(application_id)
+        return self._build_application_response(updated)
