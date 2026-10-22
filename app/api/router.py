@@ -12,6 +12,7 @@ primero `auth` y luego los módulos en orden alfabético.
 from fastapi import APIRouter
 
 from app.auth.routers.auth_router import router as auth_router
+from app.modules.activities import activities_router
 from app.modules.application_call import application_call_router
 from app.modules.student_staff import student_staff_router
 from app.shared.calendar import calendar_router
@@ -19,6 +20,8 @@ from app.shared.calendar import calendar_router
 api_router = APIRouter(prefix="/api")
 
 api_router.include_router(auth_router)
+api_router.include_router(activities_router)
 api_router.include_router(application_call_router)
 api_router.include_router(student_staff_router)
 api_router.include_router(calendar_router)
+
