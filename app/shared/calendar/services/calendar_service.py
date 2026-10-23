@@ -5,9 +5,10 @@ automática de actividades programadas.
 """
 
 import os
+import time
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -27,6 +28,27 @@ CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/calendar.events",
 ]
+
+# Excepciones comunes de transporte y red
+NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
+
+
+def _execute_with_retry(request_callable: Callable[[], Any], max_retries: int = 2, delay_seconds: float = 0.5) -> Any:
+    """Ejecuta una petición a la API de Google con reintentos para fallos transitorios de red."""
+    for attempt in range(max_retries + 1):
+        try:
+            return request_callable()
+        except NETWORK_ERRORS as net_exc:
+            if attempt < max_retries:
+                logger.warning(
+                    f"Fallo de conexión transitorio ({net_exc}). Reintentando {attempt + 1}/{max_retries}..."
+                )
+                time.sleep(delay_seconds * (attempt + 1))
+            else:
+                logger.error(f"Error definitivo de conexión tras {max_retries} reintentos: {net_exc}")
+                raise RuntimeError(
+                    f"Error de red o conexión al comunicarse con Google Calendar: {net_exc}"
+                ) from net_exc
 
 
 class CalendarService:
@@ -179,7 +201,9 @@ class CalendarService:
             params["timeMax"] = time_max.isoformat()
 
         try:
-            events_result = client.events().list(**params).execute()
+            events_result = _execute_with_retry(
+                lambda: client.events().list(**params).execute()
+            )
             items = events_result.get("items", [])
             parsed_items = [self._format_event_response(e) for e in items]
             return CalendarEventListResponse(
@@ -210,8 +234,8 @@ class CalendarService:
         target_calendar = self._get_calendar_id(calendar_id)
 
         try:
-            raw_event = (
-                client.events()
+            raw_event = _execute_with_retry(
+                lambda: client.events()
                 .get(calendarId=target_calendar, eventId=event_id)
                 .execute()
             )
@@ -255,15 +279,12 @@ class CalendarService:
         }
 
         try:
-            created_event = (
-                client.events()
-                .insert(
-                    calendarId=target_calendar,
-                    body=body,
-                    sendUpdates="all" if event_data.attendees else "none",
-                )
-                .execute()
+            req = client.events().insert(
+                calendarId=target_calendar,
+                body=body,
+                sendUpdates="all" if event_data.attendees else "none",
             )
+            created_event = _execute_with_retry(req.execute)
         except HttpError as exc:
             # Fallback en caso de que la cuenta de servicio no cuente con Domain-Wide Delegation
             if "forbiddenForServiceAccounts" in str(
@@ -279,15 +300,12 @@ class CalendarService:
                     body["description"] = f"{current_desc}{attendees_note}"
 
                 try:
-                    created_event = (
-                        client.events()
-                        .insert(
-                            calendarId=target_calendar,
-                            body=body,
-                            sendUpdates="none",
-                        )
-                        .execute()
+                    retry_req = client.events().insert(
+                        calendarId=target_calendar,
+                        body=body,
+                        sendUpdates="none",
                     )
+                    created_event = _execute_with_retry(retry_req.execute)
                 except HttpError as retry_exc:
                     logger.error(
                         f"Error al crear evento en Google Calendar tras fallback: {retry_exc}"
@@ -367,16 +385,13 @@ class CalendarService:
             ]
 
         try:
-            updated_event = (
-                client.events()
-                .patch(
-                    calendarId=target_calendar,
-                    eventId=event_id,
-                    body=patch_body,
-                    sendUpdates="all" if event_data.attendees else "none",
-                )
-                .execute()
+            req = client.events().patch(
+                calendarId=target_calendar,
+                eventId=event_id,
+                body=patch_body,
+                sendUpdates="all" if event_data.attendees else "none",
             )
+            updated_event = _execute_with_retry(req.execute)
         except HttpError as exc:
             if "forbiddenForServiceAccounts" in str(
                 exc
@@ -391,16 +406,13 @@ class CalendarService:
                     patch_body["description"] = f"{current_desc}{attendees_note}"
 
                 try:
-                    updated_event = (
-                        client.events()
-                        .patch(
-                            calendarId=target_calendar,
-                            eventId=event_id,
-                            body=patch_body,
-                            sendUpdates="none",
-                        )
-                        .execute()
+                    retry_req = client.events().patch(
+                        calendarId=target_calendar,
+                        eventId=event_id,
+                        body=patch_body,
+                        sendUpdates="none",
                     )
+                    updated_event = _execute_with_retry(retry_req.execute)
                 except HttpError as retry_exc:
                     logger.error(
                         f"Error al actualizar evento {event_id} tras fallback: {retry_exc}"
@@ -437,11 +449,13 @@ class CalendarService:
         target_calendar = self._get_calendar_id(calendar_id)
 
         try:
-            client.events().delete(
-                calendarId=target_calendar,
-                eventId=event_id,
-                sendUpdates="all",
-            ).execute()
+            _execute_with_retry(
+                lambda: client.events().delete(
+                    calendarId=target_calendar,
+                    eventId=event_id,
+                    sendUpdates="all",
+                ).execute()
+            )
             logger.info(f"Evento {event_id} eliminado exitosamente de Google Calendar.")
             return True
         except HttpError as exc:

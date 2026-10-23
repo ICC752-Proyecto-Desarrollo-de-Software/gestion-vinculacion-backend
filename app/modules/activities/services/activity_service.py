@@ -206,11 +206,11 @@ class ActivityService:
         calendar_dto = _build_calendar_create_dto(data)
         try:
             created_event = self.calendar_service.create_event(calendar_dto)
-        except RuntimeError as exc:
+        except (RuntimeError, ConnectionError, OSError) as exc:
             logger.error(f"Fallo al registrar evento en Google Calendar: {exc}")
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"No se pudo crear la actividad en Google Calendar: {exc}",
+                detail=f"No se pudo crear la actividad en Google Calendar debido a un problema de conexión o del servicio: {exc}",
             ) from exc
 
         # 2. Persistir en PostgreSQL usando el ID retornado por Google Calendar
