@@ -80,11 +80,9 @@ def test_activity_update_schema_validation():
     update = ActivityUpdate(
         title="Título Actualizado",
         activity_payment=45000,
-        activity_status=ActivityStatus.FINISHED,
     )
     assert update.title == "Título Actualizado"
     assert update.activity_payment == 45000
-    assert update.activity_status == ActivityStatus.FINISHED
     assert update.location is None
 
 

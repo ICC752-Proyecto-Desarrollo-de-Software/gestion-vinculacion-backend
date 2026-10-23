@@ -116,10 +116,34 @@ def _apply_updates_to_orm(activity: Activity, data: ActivityUpdate) -> None:
         activity.activity_end_datetime = data.end_datetime
     if data.activity_type is not None:
         activity.activity_type = data.activity_type
-    if data.activity_status is not None:
-        activity.activity_status = data.activity_status
     if data.activity_payment is not None:
         activity.activity_payment = data.activity_payment
+
+
+def _compute_effective_status(
+    stored_status: ActivityStatus,
+    end_datetime: datetime,
+) -> ActivityStatus:
+    """Calcula el estado efectivo de la actividad considerando su fecha de término.
+
+    Si la actividad está programada pero ya expiró en el tiempo (now >= end_datetime),
+    su estado transiciona automáticamente a finalizada. Si está cancelada, preserva dicho estado.
+
+    Args:
+        stored_status (ActivityStatus): Estado registrado en PostgreSQL.
+        end_datetime (datetime): Fecha y hora de término de la actividad.
+
+    Returns:
+        ActivityStatus: Estado efectivo {programada, finalizada, cancelada}.
+    """
+    if stored_status == ActivityStatus.CANCELLED:
+        return ActivityStatus.CANCELLED
+
+    now = datetime.now(end_datetime.tzinfo) if end_datetime.tzinfo else datetime.now()
+    if now >= end_datetime:
+        return ActivityStatus.FINISHED
+
+    return stored_status
 
 
 def _build_activity_response(
@@ -149,6 +173,11 @@ def _build_activity_response(
     html_link = calendar_event.html_link if calendar_event else None
     attendees = calendar_event.attendees if calendar_event else []
 
+    effective_status = _compute_effective_status(
+        activity.activity_status,
+        activity.activity_end_datetime,
+    )
+
     return ActivityResponse(
         id_activity=activity.id_activity,
         title=title,
@@ -157,7 +186,7 @@ def _build_activity_response(
         start_datetime=activity.activity_start_datetime,
         end_datetime=activity.activity_end_datetime,
         activity_type=activity.activity_type,
-        activity_status=activity.activity_status,
+        activity_status=effective_status,
         activity_payment=activity.activity_payment,
         id_coordinator=activity.activity_id_coordinator,
         coordinator_name=coordinator_name,

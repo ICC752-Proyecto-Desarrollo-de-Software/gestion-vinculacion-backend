@@ -99,10 +99,6 @@ class ActivityUpdate(BaseModel):
         default=None,
         description="Nuevo tipo de actividad.",
     )
-    activity_status: ActivityStatus | None = Field(
-        default=None,
-        description="Nuevo estado de la actividad {programada, finalizada, cancelada}.",
-    )
     activity_payment: int | None = Field(
         default=None,
         ge=0,
