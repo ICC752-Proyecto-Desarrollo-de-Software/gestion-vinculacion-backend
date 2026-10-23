@@ -1,15 +1,23 @@
-"""Router de endpoints REST para el módulo application_call (maqueta)."""
+"""Router de endpoints REST del módulo application_call.
+
+Implementa el flujo real de postulación y selección de laborantes en
+convocatorias (abrir convocatoria, postular, listar y gestionar
+postulaciones, confirmar selección).
+"""
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.core.database.session import get_db
 from app.modules.application_call.schemas.application_call_schema import (
-    ApplicationAttendResponse,
-    ApplicationCallAssignRequest,
-    ApplicationCallAssignResponse,
     ApplicationCallCreate,
     ApplicationCallResponse,
+    ApplicationStatusUpdate,
+    CallApplicationCreate,
+    CallApplicationResponse,
+    ConfirmSelectionRequest,
 )
 from app.modules.application_call.services.application_call_service import (
     ApplicationCallService,
@@ -39,16 +47,16 @@ async def application_call_module_status() -> dict[str, str]:
 )
 async def create_application_call(
     data: ApplicationCallCreate,
+    db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> ApplicationCallResponse:
-    """Abre una convocatoria (application_call) filtrando por facultades/carreras.
+    """Abre una convocatoria asociada a una actividad.
 
-    Registra a los laborantes de `invited_staff_ids` como asistentes pendientes de
-    confirmar disponibilidad. `invited_staff_ids` es temporal en la maqueta: el
-    backend final lo derivará de los filtros contra student_staff.
+    `degree_ids` define las carreras habilitadas; si viene vacío o nulo, la
+    convocatoria aplica a todas las carreras.
     """
-    service = ApplicationCallService()
-    return service.create_application_call(data)
+    service = ApplicationCallService(db)
+    return await service.create_call(data)
 
 
 @router.get(
@@ -58,95 +66,107 @@ async def create_application_call(
     summary="Listar convocatorias (Solo Coordinador)",
 )
 async def list_application_calls(
+    db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> list[ApplicationCallResponse]:
-    """Retorna todas las convocatorias registradas con sus conteos de asistentes."""
-    service = ApplicationCallService()
-    return service.list_application_calls()
+    """Retorna todas las convocatorias con sus conteos de postulaciones."""
+    service = ApplicationCallService(db)
+    return await service.list_calls()
 
 
 @router.get(
-    "/{application_id}",
+    "/{call_id}",
     response_model=ApplicationCallResponse,
     status_code=status.HTTP_200_OK,
     summary="Obtener una convocatoria por ID (Solo Coordinador)",
 )
 async def get_application_call(
-    application_id: int,
+    call_id: int,
+    db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> ApplicationCallResponse:
-    """Retorna una convocatoria por su identificador con sus conteos de asistentes."""
-    service = ApplicationCallService()
-    return service.get_application_call(application_id)
-
-
-@router.get(
-    "/{application_id}/asistentes",
-    response_model=list[ApplicationAttendResponse],
-    status_code=status.HTTP_200_OK,
-    summary="Listar asistentes de una convocatoria (Solo Coordinador)",
-)
-async def list_application_attends(
-    application_id: int,
-    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
-) -> list[ApplicationAttendResponse]:
-    """Retorna los registros application_attend de una convocatoria con su estado."""
-    service = ApplicationCallService()
-    return service.list_attends(application_id)
+    """Retorna una convocatoria por su identificador con sus conteos."""
+    service = ApplicationCallService(db)
+    return await service.get_call(call_id)
 
 
 @router.post(
-    "/{application_id}/asignar",
-    response_model=ApplicationCallAssignResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Aceptar laborantes confirmados en la convocatoria (Solo Coordinador)",
+    "/{call_id}/applications",
+    response_model=CallApplicationResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Postular a una convocatoria (Solo Laborante)",
 )
-async def assign_application_staff(
-    application_id: int,
-    data: ApplicationCallAssignRequest,
-    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
-) -> ApplicationCallAssignResponse:
-    """Marca `approved = true` a los laborantes elegidos por el coordinador.
+async def create_application(
+    call_id: int,
+    data: CallApplicationCreate,
+    db: AsyncSession = Depends(get_db),
+    student: FirebaseUserSchema = Depends(student_staff_guard),
+) -> CallApplicationResponse:
+    """Registra (o actualiza) la respuesta del laborante en la convocatoria.
 
-    Solo pueden ser aceptados laborantes que ya confirmaron su disponibilidad
-    (attend_date con valor); el resto queda disponible para una elección posterior.
+    La respuesta es 'aceptada' o 'rechazada'; mientras la convocatoria esté
+    abierta, el laborante puede cambiarla. Requiere perfil aprobado y carrera
+    habilitada. 
     """
-    service = ApplicationCallService()
-    return service.assign_staff(application_id, data.staff_ids)
+    service = ApplicationCallService(db)
+    return await service.create_application(student, call_id, data)
 
 
 @router.get(
-    "/me/invitaciones",
-    response_model=list[ApplicationAttendResponse],
+    "/{call_id}/applications",
+    response_model=list[CallApplicationResponse],
     status_code=status.HTTP_200_OK,
-    summary="Listar mis invitaciones pendientes de confirmar (Laborante)",
+    summary="Listar postulaciones de una convocatoria (Solo Coordinador)",
 )
-async def list_my_invitations(
-    student: FirebaseUserSchema = Depends(student_staff_guard),
-) -> list[ApplicationAttendResponse]:
-    """Retorna las invitaciones de asistencia pendientes de confirmación.
-
-    MAQUETA: sin el vínculo token → student_staff no se filtra por laborante;
-    devuelve todas las invitaciones pendientes.
-    """
-    service = ApplicationCallService()
-    return service.list_my_attends()
+async def list_applications(
+    call_id: int,
+    db: AsyncSession = Depends(get_db),
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+) -> list[CallApplicationResponse]:
+    """Retorna las postulaciones ordenadas por orden cronológico de llegada."""
+    service = ApplicationCallService(db)
+    return await service.list_applications(call_id)
 
 
-@router.post(
-    "/me/invitaciones/{attend_id}/confirmar",
-    response_model=ApplicationAttendResponse,
+@router.patch(
+    "/{call_id}/applications",
+    response_model=ApplicationCallResponse,
     status_code=status.HTTP_200_OK,
-    summary="Confirmar mi disponibilidad para una invitación (Laborante)",
+    summary="Confirmar la selección y cerrar la convocatoria (Solo Coordinador)",
 )
-async def confirm_my_invitation(
-    attend_id: int,
-    student: FirebaseUserSchema = Depends(student_staff_guard),
-) -> ApplicationAttendResponse:
-    """Registra la confirmación de disponibilidad del laborante (attend_date).
+async def confirm_selection(
+    call_id: int,
+    data: ConfirmSelectionRequest,
+    db: AsyncSession = Depends(get_db),
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+) -> ApplicationCallResponse:
+    """Confirma la selección en una sola transacción y cierra la convocatoria.
 
-    MAQUETA: no se valida que el registro pertenezca al usuario autenticado;
-    se agregará con la implementación real contra student_staff.
+    Los elegidos pasan a 'seleccionada' (y se registran en activity_staff),
+    el resto de las aceptadas a 'en_espera'. Una selección vacía es válida
+    y cierra la convocatoria sin seleccionados. Correos: fuera de alcance.
     """
-    service = ApplicationCallService()
-    return service.confirm_attend(attend_id)
+    service = ApplicationCallService(db)
+    return await service.confirm_selection(call_id, data)
+
+
+@router.patch(
+    "/{call_id}/applications/{application_id}",
+    response_model=CallApplicationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Cambiar el estado de una postulación (Solo Coordinador)",
+)
+async def update_application_status(
+    call_id: int,
+    application_id: int,
+    data: ApplicationStatusUpdate,
+    db: AsyncSession = Depends(get_db),
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+) -> CallApplicationResponse:
+    """Cambia una postulación según el diagrama de transiciones de estados.
+
+    'aceptada' ↔ 'rechazada' solo con la convocatoria abierta; 'aceptada' →
+    'seleccionada' o 'en_espera'; 'en_espera' → 'seleccionada'.
+    """
+    service = ApplicationCallService(db)
+    return await service.update_application_status(call_id, application_id, data)

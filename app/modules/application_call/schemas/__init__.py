@@ -1,19 +1,21 @@
 """Esquemas Pydantic del módulo application_call."""
 
 from app.modules.application_call.schemas.application_call_schema import (
-    ApplicationAttendResponse,
-    ApplicationCallAssignRequest,
-    ApplicationCallAssignResponse,
     ApplicationCallCreate,
     ApplicationCallResponse,
-    AttendCounts,
+    ApplicationStatusUpdate,
+    CallApplicationCreate,
+    CallApplicationResponse,
+    CallCounts,
+    ConfirmSelectionRequest,
 )
 
 __all__ = [
-    "ApplicationAttendResponse",
-    "ApplicationCallAssignRequest",
-    "ApplicationCallAssignResponse",
     "ApplicationCallCreate",
     "ApplicationCallResponse",
-    "AttendCounts",
+    "ApplicationStatusUpdate",
+    "CallApplicationCreate",
+    "CallApplicationResponse",
+    "CallCounts",
+    "ConfirmSelectionRequest",
 ]

@@ -1,0 +1,215 @@
+"""Pruebas unitarias del router /api/application-call.
+
+Se valida el mapeo HTTP (rutas, códigos de estado y cuerpos) con guards y
+sesión de base de datos simulados, siguiendo el patrón de `test_student_staff.py`.
+"""
+
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
+from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.core.database.session import get_db
+from app.main import app
+from app.modules.application_call.models.application_call_model import CallStatus
+from app.modules.application_call.models.call_application_model import (
+    ApplicationStatus,
+)
+from app.modules.application_call.schemas.application_call_schema import (
+    ApplicationCallResponse,
+    CallApplicationResponse,
+    CallCounts,
+)
+
+
+@pytest.fixture
+def client():
+    """Cliente de pruebas con limpieza de overrides al finalizar."""
+    test_client = TestClient(app)
+    yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def student_user():
+    return FirebaseUserSchema(
+        uid="student-uid",
+        email="laborante@ufromail.cl",
+        name="Estudiante Laborante",
+    )
+
+
+@pytest.fixture
+def coordinator_user():
+    return FirebaseUserSchema(
+        uid="coord-uid",
+        email="coordinador@ufrontera.cl",
+        name="Coordinador General",
+    )
+
+
+def _call_response(call_status: CallStatus = CallStatus.OPEN) -> ApplicationCallResponse:
+    """Construye un DTO de convocatoria válido para las respuestas simuladas."""
+    return ApplicationCallResponse(
+        id_call=1,
+        activity_id="act-001",
+        call_status=call_status,
+        call_created_at=datetime.now(UTC),
+        degree_ids=[],
+        counts=CallCounts(),
+    )
+
+
+def _application_response() -> CallApplicationResponse:
+    """Construye un DTO de postulación válido para las respuestas simuladas."""
+    return CallApplicationResponse(
+        id_application=100,
+        id_call=1,
+        staff_id=10,
+        status=ApplicationStatus.ACCEPTED,
+        responded_at=datetime.now(UTC),
+        staff_name="Estudiante",
+        staff_email="laborante@ufromail.cl",
+        degree_name="Ingeniería Civil Informática",
+    )
+
+
+def test_module_status_endpoint(client):
+    """GET /status debe responder 200 sin autenticación."""
+    response = client.get("/api/application-call/status")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert "application_call" in response.json()["message"]
+
+
+def test_create_call_requires_auth(client):
+    """POST / sin token debe ser rechazado por el esquema Bearer."""
+    response = client.post(
+        "/api/application-call/",
+        json={"activity_id": "act-001", "degree_ids": None},
+    )
+
+    assert response.status_code == 401
+
+
+def test_create_call_success(client, coordinator_user):
+    """POST / con coordinador debe delegar en el servicio y responder 201."""
+    app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.create_call = AsyncMock(return_value=_call_response())
+
+        response = client.post(
+            "/api/application-call/",
+            json={"activity_id": "act-001", "degree_ids": None},
+        )
+
+        assert response.status_code == 201
+        assert response.json()["id_call"] == 1
+        assert response.json()["call_status"] == "abierta"
+        MockService.return_value.create_call.assert_awaited_once()
+
+
+def test_create_call_invalid_body(client, coordinator_user):
+    """POST / sin activity_id debe fallar la validación de Pydantic con 422."""
+    app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    response = client.post("/api/application-call/", json={"degree_ids": None})
+
+    assert response.status_code == 422
+
+
+def test_list_calls_success(client, coordinator_user):
+    """GET / con coordinador debe devolver la lista de convocatorias."""
+    app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.list_calls = AsyncMock(
+            return_value=[_call_response()]
+        )
+
+        response = client.get("/api/application-call/")
+
+        assert response.status_code == 200
+        assert len(response.json()) == 1
+        MockService.return_value.list_calls.assert_awaited_once()
+
+
+def test_create_application_success(client, student_user):
+    """POST /{call_id}/applications con laborante debe delegar y responder 201."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.create_application = AsyncMock(
+            return_value=_application_response()
+        )
+
+        response = client.post(
+            "/api/application-call/1/applications",
+            json={"status": "aceptada"},
+        )
+
+        assert response.status_code == 201
+        assert response.json()["id_application"] == 100
+        assert response.json()["status"] == "aceptada"
+        MockService.return_value.create_application.assert_awaited_once()
+        args = MockService.return_value.create_application.await_args.args
+        assert args[1] == 1
+
+
+def test_confirm_selection_success(client, coordinator_user):
+    """PATCH /{call_id}/applications debe confirmar la selección y responder 200."""
+    app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.confirm_selection = AsyncMock(
+            return_value=_call_response(CallStatus.CLOSED)
+        )
+
+        response = client.patch(
+            "/api/application-call/1/applications",
+            json={"selected_ids": [100]},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["call_status"] == "cerrada"
+        MockService.return_value.confirm_selection.assert_awaited_once()
+
+
+def test_update_application_status_success(client, coordinator_user):
+    """PATCH /{call_id}/applications/{application_id} debe delegar y responder 200."""
+    app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.update_application_status = AsyncMock(
+            return_value=_application_response()
+        )
+
+        response = client.patch(
+            "/api/application-call/1/applications/100",
+            json={"status": "seleccionada"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["id_application"] == 100
+        MockService.return_value.update_application_status.assert_awaited_once()
