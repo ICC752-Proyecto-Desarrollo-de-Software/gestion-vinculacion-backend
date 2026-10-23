@@ -49,3 +49,28 @@ async def test_scheduler_subscribes_and_stops_cleanly():
         mock_service.stop_watch.assert_called_once_with("channel-123", "res-456")
         assert scheduler._current_channel_id is None
 
+
+
+def test_calculate_sleep_duration_dynamic():
+    """Valida el cálculo dinámico del tiempo de sueño descontando 24 horas a la expiración."""
+    import time
+    from app.shared.calendar.services.calendar_watch_scheduler import (
+        _calculate_sleep_duration,
+        DEFAULT_RENEWAL_INTERVAL_SECONDS,
+        EXPIRATION_SAFETY_MARGIN_SECONDS,
+        MINIMUM_WAIT_SECONDS,
+    )
+
+    # 1. Fallback cuando es None o inválido
+    assert _calculate_sleep_duration(None) == DEFAULT_RENEWAL_INTERVAL_SECONDS
+    assert _calculate_sleep_duration("invalid-timestamp") == DEFAULT_RENEWAL_INTERVAL_SECONDS
+
+    # 2. Expiración a 4 días en el futuro (debe esperar 4 días - 1 día = 3 días)
+    future_ms = str(int((time.time() + 4 * 24 * 3600) * 1000))
+    duration = _calculate_sleep_duration(future_ms)
+    expected = (3 * 24 * 3600)
+    assert abs(duration - expected) < 5  # Tolerancia de 5 segundos
+
+    # 3. Expiración muy cercana o pasada debe retornar mínimo seguro
+    past_ms = str(int((time.time() - 100) * 1000))
+    assert _calculate_sleep_duration(past_ms) == MINIMUM_WAIT_SECONDS
