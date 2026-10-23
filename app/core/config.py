@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     # Google Calendar API
     GOOGLE_CALENDAR_ID: str = "primary"
     GOOGLE_CALENDAR_CREDENTIALS_PATH: str | None = None
+    GOOGLE_CALENDAR_WEBHOOK_SECRET: str = "default_webhook_secret_change_in_production"
+    GOOGLE_CALENDAR_WEBHOOK_URL: str | None = None
 
     COORDINATOR_VALID_EMAIL: str = "@ufrontera.cl"
     STUDENT_STAFF_VALID_EMAIL: str = "@ufromail.cl"

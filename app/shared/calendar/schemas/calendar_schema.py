@@ -125,3 +125,34 @@ class CalendarEventListResponse(BaseModel):
         ...,
         description="Cantidad total de eventos devueltos.",
     )
+
+
+class CalendarWatchResponse(BaseModel):
+    """Respuesta tras iniciar la suscripción a notificaciones push de Google Calendar."""
+
+    channel_id: str = Field(
+        ...,
+        description="Identificador único del canal de notificación registrado.",
+    )
+    resource_id: str = Field(
+        ...,
+        description="Identificador del recurso observado por Google Calendar.",
+    )
+    expiration: str | None = Field(
+        default=None,
+        description="Timestamp de expiración del canal asignado por Google.",
+    )
+
+
+class CalendarStopWatchRequest(BaseModel):
+    """Payload para cancelar una suscripción activa a notificaciones push."""
+
+    channel_id: str = Field(
+        ...,
+        description="ID del canal a cancelar.",
+    )
+    resource_id: str = Field(
+        ...,
+        description="Resource ID devuelto al registrar el canal.",
+    )
+

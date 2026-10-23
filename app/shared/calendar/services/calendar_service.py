@@ -5,8 +5,10 @@ automática de actividades programadas.
 """
 
 import os
+import time
+import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -19,12 +21,134 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventListResponse,
     CalendarEventResponse,
     CalendarEventUpdate,
+    CalendarWatchResponse,
 )
 
 CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/calendar.events",
 ]
+
+# Excepciones comunes de transporte y red
+NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
+
+
+def _is_domain_delegation_error(exc: HttpError) -> bool:
+    """Evalúa si un error HTTP corresponde a la falta de Domain-Wide Delegation para invitar participantes.
+
+    Args:
+        exc (HttpError): Excepción capturada de la API de Google.
+
+    Returns:
+        bool: True si el error indica incapacidad de la Service Account para enviar invitaciones.
+    """
+    error_str = str(exc)
+    return "forbiddenForServiceAccounts" in error_str or "cannot invite attendees" in error_str
+
+
+def _apply_attendees_fallback(body: dict[str, Any], attendees: list[str]) -> None:
+    """Adapta el payload del evento pasando los asistentes convocados a la descripción.
+
+    Mutación segura para permitir la creación o edición de eventos cuando la Service Account
+    no cuenta con permisos delegados para invitar directamente.
+
+    Args:
+        body (dict[str, Any]): Diccionario con los datos del evento a mutar.
+        attendees (list[str]): Lista de direcciones de correo electrónico de los convocados.
+    """
+    body.pop("attendees", None)
+    if attendees:
+        attendees_note = f"\n\nParticipantes convocados: {', '.join(attendees)}"
+        current_desc = str(body.get("description") or "")
+        body["description"] = f"{current_desc}{attendees_note}"
+
+
+def _build_insert_event_body(event_data: CalendarEventCreate) -> dict[str, Any]:
+    """Construye el payload de inserción para la API de Google Calendar.
+
+    Args:
+        event_data (CalendarEventCreate): Esquema con los datos requeridos para la actividad.
+
+    Returns:
+        dict[str, Any]: Estructura serializable que espera `client.events().insert`.
+    """
+    return {
+        "summary": event_data.summary,
+        "description": event_data.description,
+        "location": event_data.location,
+        "start": {
+            "dateTime": event_data.start_time.isoformat(),
+            "timeZone": event_data.time_zone,
+        },
+        "end": {
+            "dateTime": event_data.end_time.isoformat(),
+            "timeZone": event_data.time_zone,
+        },
+        "attendees": [{"email": email} for email in event_data.attendees],
+    }
+
+
+def _build_patch_event_body(
+    event_data: CalendarEventUpdate,
+    existing_event: dict[str, Any],
+) -> dict[str, Any]:
+    """Construye el payload de actualización parcial para la API de Google Calendar.
+
+    Args:
+        event_data (CalendarEventUpdate): Esquema con los campos actualizados.
+        existing_event (dict[str, Any]): Estado actual del evento en Google Calendar para heredar zona horaria.
+
+    Returns:
+        dict[str, Any]: Estructura serializable que espera `client.events().patch`.
+    """
+    patch_body: dict[str, Any] = {}
+    if event_data.summary is not None:
+        patch_body["summary"] = event_data.summary
+    if event_data.description is not None:
+        patch_body["description"] = event_data.description
+    if event_data.location is not None:
+        patch_body["location"] = event_data.location
+
+    time_zone = (
+        event_data.time_zone
+        or existing_event.get("start", {}).get("timeZone")
+        or "America/Santiago"
+    )
+
+    if event_data.start_time is not None:
+        patch_body["start"] = {
+            "dateTime": event_data.start_time.isoformat(),
+            "timeZone": time_zone,
+        }
+    if event_data.end_time is not None:
+        patch_body["end"] = {
+            "dateTime": event_data.end_time.isoformat(),
+            "timeZone": time_zone,
+        }
+    if event_data.attendees is not None:
+        patch_body["attendees"] = [
+            {"email": email} for email in event_data.attendees
+        ]
+
+    return patch_body
+
+
+def _execute_with_retry(request_callable: Callable[[], Any], max_retries: int = 2, delay_seconds: float = 0.5) -> Any:
+    """Ejecuta una petición a la API de Google con reintentos para fallos transitorios de red."""
+    for attempt in range(max_retries + 1):
+        try:
+            return request_callable()
+        except NETWORK_ERRORS as net_exc:
+            if attempt < max_retries:
+                logger.warning(
+                    f"Fallo de conexión transitorio ({net_exc}). Reintentando {attempt + 1}/{max_retries}..."
+                )
+                time.sleep(delay_seconds * (attempt + 1))
+            else:
+                logger.error(f"Error definitivo de conexión tras {max_retries} reintentos: {net_exc}")
+                raise RuntimeError(
+                    f"Error de red o conexión al comunicarse con Google Calendar: {net_exc}"
+                ) from net_exc
 
 
 class CalendarService:
@@ -177,7 +301,9 @@ class CalendarService:
             params["timeMax"] = time_max.isoformat()
 
         try:
-            events_result = client.events().list(**params).execute()
+            events_result = _execute_with_retry(
+                lambda: client.events().list(**params).execute()
+            )
             items = events_result.get("items", [])
             parsed_items = [self._format_event_response(e) for e in items]
             return CalendarEventListResponse(
@@ -208,8 +334,8 @@ class CalendarService:
         target_calendar = self._get_calendar_id(calendar_id)
 
         try:
-            raw_event = (
-                client.events()
+            raw_event = _execute_with_retry(
+                lambda: client.events()
                 .get(calendarId=target_calendar, eventId=event_id)
                 .execute()
             )
@@ -236,56 +362,29 @@ class CalendarService:
         """
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
-
-        body: dict[str, Any] = {
-            "summary": event_data.summary,
-            "description": event_data.description,
-            "location": event_data.location,
-            "start": {
-                "dateTime": event_data.start_time.isoformat(),
-                "timeZone": event_data.time_zone,
-            },
-            "end": {
-                "dateTime": event_data.end_time.isoformat(),
-                "timeZone": event_data.time_zone,
-            },
-            "attendees": [{"email": email} for email in event_data.attendees],
-        }
+        body = _build_insert_event_body(event_data)
 
         try:
-            created_event = (
-                client.events()
-                .insert(
-                    calendarId=target_calendar,
-                    body=body,
-                    sendUpdates="all" if event_data.attendees else "none",
-                )
-                .execute()
+            req = client.events().insert(
+                calendarId=target_calendar,
+                body=body,
+                sendUpdates="all" if event_data.attendees else "none",
             )
+            created_event = _execute_with_retry(req.execute)
         except HttpError as exc:
-            # Fallback en caso de que la cuenta de servicio no cuente con Domain-Wide Delegation
-            if "forbiddenForServiceAccounts" in str(
-                exc
-            ) or "cannot invite attendees" in str(exc):
+            if _is_domain_delegation_error(exc):
                 logger.warning(
                     "Service Account sin Domain-Wide Delegation: registrando participantes en la descripción."
                 )
-                body.pop("attendees", None)
-                if event_data.attendees:
-                    attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
-                    current_desc = str(body.get("description") or "")
-                    body["description"] = f"{current_desc}{attendees_note}"
+                _apply_attendees_fallback(body, event_data.attendees)
 
                 try:
-                    created_event = (
-                        client.events()
-                        .insert(
-                            calendarId=target_calendar,
-                            body=body,
-                            sendUpdates="none",
-                        )
-                        .execute()
+                    retry_req = client.events().insert(
+                        calendarId=target_calendar,
+                        body=body,
+                        sendUpdates="none",
                     )
+                    created_event = _execute_with_retry(retry_req.execute)
                 except HttpError as retry_exc:
                     logger.error(
                         f"Error al crear evento en Google Calendar tras fallback: {retry_exc}"
@@ -335,70 +434,31 @@ class CalendarService:
                 f"Evento no encontrado en Google Calendar: {exc.reason}"
             ) from exc
 
-        patch_body: dict[str, Any] = {}
-        if event_data.summary is not None:
-            patch_body["summary"] = event_data.summary
-        if event_data.description is not None:
-            patch_body["description"] = event_data.description
-        if event_data.location is not None:
-            patch_body["location"] = event_data.location
-
-        time_zone = (
-            event_data.time_zone
-            or existing.get("start", {}).get("timeZone")
-            or "America/Santiago"
-        )
-
-        if event_data.start_time is not None:
-            patch_body["start"] = {
-                "dateTime": event_data.start_time.isoformat(),
-                "timeZone": time_zone,
-            }
-        if event_data.end_time is not None:
-            patch_body["end"] = {
-                "dateTime": event_data.end_time.isoformat(),
-                "timeZone": time_zone,
-            }
-        if event_data.attendees is not None:
-            patch_body["attendees"] = [
-                {"email": email} for email in event_data.attendees
-            ]
+        patch_body = _build_patch_event_body(event_data, existing)
 
         try:
-            updated_event = (
-                client.events()
-                .patch(
-                    calendarId=target_calendar,
-                    eventId=event_id,
-                    body=patch_body,
-                    sendUpdates="all" if event_data.attendees else "none",
-                )
-                .execute()
+            req = client.events().patch(
+                calendarId=target_calendar,
+                eventId=event_id,
+                body=patch_body,
+                sendUpdates="all" if event_data.attendees else "none",
             )
+            updated_event = _execute_with_retry(req.execute)
         except HttpError as exc:
-            if "forbiddenForServiceAccounts" in str(
-                exc
-            ) or "cannot invite attendees" in str(exc):
+            if _is_domain_delegation_error(exc):
                 logger.warning(
                     "Service Account sin Domain-Wide Delegation: actualizando participantes en descripción."
                 )
-                patch_body.pop("attendees", None)
-                if event_data.attendees:
-                    attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
-                    current_desc = str(patch_body.get("description") or "")
-                    patch_body["description"] = f"{current_desc}{attendees_note}"
+                _apply_attendees_fallback(patch_body, event_data.attendees or [])
 
                 try:
-                    updated_event = (
-                        client.events()
-                        .patch(
-                            calendarId=target_calendar,
-                            eventId=event_id,
-                            body=patch_body,
-                            sendUpdates="none",
-                        )
-                        .execute()
+                    retry_req = client.events().patch(
+                        calendarId=target_calendar,
+                        eventId=event_id,
+                        body=patch_body,
+                        sendUpdates="none",
                     )
+                    updated_event = _execute_with_retry(retry_req.execute)
                 except HttpError as retry_exc:
                     logger.error(
                         f"Error al actualizar evento {event_id} tras fallback: {retry_exc}"
@@ -435,11 +495,13 @@ class CalendarService:
         target_calendar = self._get_calendar_id(calendar_id)
 
         try:
-            client.events().delete(
-                calendarId=target_calendar,
-                eventId=event_id,
-                sendUpdates="all",
-            ).execute()
+            _execute_with_retry(
+                lambda: client.events().delete(
+                    calendarId=target_calendar,
+                    eventId=event_id,
+                    sendUpdates="all",
+                ).execute()
+            )
             logger.info(f"Evento {event_id} eliminado exitosamente de Google Calendar.")
             return True
         except HttpError as exc:
@@ -449,6 +511,120 @@ class CalendarService:
             raise RuntimeError(
                 f"Error al eliminar evento de Google Calendar: {exc.reason}"
             ) from exc
+
+    def watch_events(
+        self,
+        callback_url: str,
+        token: str,
+        channel_id: str | None = None,
+        calendar_id: str | None = None,
+    ) -> CalendarWatchResponse:
+        """Inicia una suscripción a notificaciones push (webhooks) en Google Calendar.
+
+        Args:
+            callback_url: URL HTTPS pública a la que Google enviará las notificaciones.
+            token: Token de verificación compartido para validar la autenticidad del webhook.
+            channel_id: Identificador único del canal (opcional, genera UUID si es None).
+            calendar_id: ID del calendario objetivo (opcional).
+
+        Returns:
+            CalendarWatchResponse: Detalles del canal registrado (channel_id, resource_id, expiration).
+
+        Raises:
+            RuntimeError: Si la API de Google Calendar rechaza la suscripción.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+        cid = channel_id or str(uuid.uuid4())
+
+        body = {
+            "id": cid,
+            "type": "web_hook",
+            "address": callback_url,
+            "token": token,
+        }
+
+        try:
+            res = client.events().watch(calendarId=target_calendar, body=body).execute()
+            logger.info(
+                f"Canal de watch {cid} registrado exitosamente para calendario {target_calendar}."
+            )
+            return CalendarWatchResponse(
+                channel_id=res["id"],
+                resource_id=res["resourceId"],
+                expiration=str(res.get("expiration")) if res.get("expiration") else None,
+            )
+        except HttpError as exc:
+            logger.error(f"Error al registrar watch en Google Calendar: {exc}")
+            raise RuntimeError(
+                f"Error al suscribir notificaciones en Google Calendar: {exc.reason}"
+            ) from exc
+
+    def stop_watch(self, channel_id: str, resource_id: str) -> bool:
+        """Detiene una suscripción activa a notificaciones push de Google Calendar.
+
+        Args:
+            channel_id: Identificador único del canal registrado.
+            resource_id: Identificador del recurso retornado al registrar el canal.
+
+        Returns:
+            bool: True si la cancelación fue exitosa.
+
+        Raises:
+            RuntimeError: Si la API de Google Calendar falla al detener el canal.
+        """
+        client = self.get_client()
+        body = {
+            "id": channel_id,
+            "resourceId": resource_id,
+        }
+        try:
+            client.channels().stop(body=body).execute()
+            logger.info(f"Canal {channel_id} detenido exitosamente en Google Calendar.")
+            return True
+        except HttpError as exc:
+            logger.error(f"Error al detener canal {channel_id}: {exc}")
+            raise RuntimeError(
+                f"Error al detener notificaciones en Google Calendar: {exc.reason}"
+            ) from exc
+
+    def list_events_incremental(
+        self,
+        sync_token: str | None = None,
+        calendar_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Consulta eventos modificados incrementalmente usando syncToken de Google Calendar.
+
+        Args:
+            sync_token: Token de sincronización previo (si es None, lista los eventos actuales).
+            calendar_id: ID del calendario objetivo.
+
+        Returns:
+            tuple[list[dict[str, Any]], str | None]: Lista de diccionarios de eventos y el nextSyncToken.
+
+        Raises:
+            RuntimeError: Si la consulta a Google Calendar falla.
+        """
+        client = self.get_client()
+        target_calendar = self._get_calendar_id(calendar_id)
+        params: dict[str, Any] = {
+            "calendarId": target_calendar,
+            "singleEvents": True,
+        }
+        if sync_token:
+            params["syncToken"] = sync_token
+
+        try:
+            events_result = client.events().list(**params).execute()
+            items = events_result.get("items", [])
+            next_sync_token = events_result.get("nextSyncToken")
+            return items, next_sync_token
+        except HttpError as exc:
+            logger.error(f"Error al listar eventos incrementalmente: {exc}")
+            raise RuntimeError(
+                f"Error al consultar cambios en Google Calendar: {exc.reason}"
+            ) from exc
+
 
 
 _service_instance = CalendarService()
