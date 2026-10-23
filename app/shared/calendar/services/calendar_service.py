@@ -33,6 +33,106 @@ CALENDAR_SCOPES = [
 NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
 
 
+def _is_domain_delegation_error(exc: HttpError) -> bool:
+    """Evalúa si un error HTTP corresponde a la falta de Domain-Wide Delegation para invitar participantes.
+
+    Args:
+        exc (HttpError): Excepción capturada de la API de Google.
+
+    Returns:
+        bool: True si el error indica incapacidad de la Service Account para enviar invitaciones.
+    """
+    error_str = str(exc)
+    return "forbiddenForServiceAccounts" in error_str or "cannot invite attendees" in error_str
+
+
+def _apply_attendees_fallback(body: dict[str, Any], attendees: list[str]) -> None:
+    """Adapta el payload del evento pasando los asistentes convocados a la descripción.
+
+    Mutación segura para permitir la creación o edición de eventos cuando la Service Account
+    no cuenta con permisos delegados para invitar directamente.
+
+    Args:
+        body (dict[str, Any]): Diccionario con los datos del evento a mutar.
+        attendees (list[str]): Lista de direcciones de correo electrónico de los convocados.
+    """
+    body.pop("attendees", None)
+    if attendees:
+        attendees_note = f"\n\nParticipantes convocados: {', '.join(attendees)}"
+        current_desc = str(body.get("description") or "")
+        body["description"] = f"{current_desc}{attendees_note}"
+
+
+def _build_insert_event_body(event_data: CalendarEventCreate) -> dict[str, Any]:
+    """Construye el payload de inserción para la API de Google Calendar.
+
+    Args:
+        event_data (CalendarEventCreate): Esquema con los datos requeridos para la actividad.
+
+    Returns:
+        dict[str, Any]: Estructura serializable que espera `client.events().insert`.
+    """
+    return {
+        "summary": event_data.summary,
+        "description": event_data.description,
+        "location": event_data.location,
+        "start": {
+            "dateTime": event_data.start_time.isoformat(),
+            "timeZone": event_data.time_zone,
+        },
+        "end": {
+            "dateTime": event_data.end_time.isoformat(),
+            "timeZone": event_data.time_zone,
+        },
+        "attendees": [{"email": email} for email in event_data.attendees],
+    }
+
+
+def _build_patch_event_body(
+    event_data: CalendarEventUpdate,
+    existing_event: dict[str, Any],
+) -> dict[str, Any]:
+    """Construye el payload de actualización parcial para la API de Google Calendar.
+
+    Args:
+        event_data (CalendarEventUpdate): Esquema con los campos actualizados.
+        existing_event (dict[str, Any]): Estado actual del evento en Google Calendar para heredar zona horaria.
+
+    Returns:
+        dict[str, Any]: Estructura serializable que espera `client.events().patch`.
+    """
+    patch_body: dict[str, Any] = {}
+    if event_data.summary is not None:
+        patch_body["summary"] = event_data.summary
+    if event_data.description is not None:
+        patch_body["description"] = event_data.description
+    if event_data.location is not None:
+        patch_body["location"] = event_data.location
+
+    time_zone = (
+        event_data.time_zone
+        or existing_event.get("start", {}).get("timeZone")
+        or "America/Santiago"
+    )
+
+    if event_data.start_time is not None:
+        patch_body["start"] = {
+            "dateTime": event_data.start_time.isoformat(),
+            "timeZone": time_zone,
+        }
+    if event_data.end_time is not None:
+        patch_body["end"] = {
+            "dateTime": event_data.end_time.isoformat(),
+            "timeZone": time_zone,
+        }
+    if event_data.attendees is not None:
+        patch_body["attendees"] = [
+            {"email": email} for email in event_data.attendees
+        ]
+
+    return patch_body
+
+
 def _execute_with_retry(request_callable: Callable[[], Any], max_retries: int = 2, delay_seconds: float = 0.5) -> Any:
     """Ejecuta una petición a la API de Google con reintentos para fallos transitorios de red."""
     for attempt in range(max_retries + 1):
@@ -262,21 +362,7 @@ class CalendarService:
         """
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
-
-        body: dict[str, Any] = {
-            "summary": event_data.summary,
-            "description": event_data.description,
-            "location": event_data.location,
-            "start": {
-                "dateTime": event_data.start_time.isoformat(),
-                "timeZone": event_data.time_zone,
-            },
-            "end": {
-                "dateTime": event_data.end_time.isoformat(),
-                "timeZone": event_data.time_zone,
-            },
-            "attendees": [{"email": email} for email in event_data.attendees],
-        }
+        body = _build_insert_event_body(event_data)
 
         try:
             req = client.events().insert(
@@ -286,18 +372,11 @@ class CalendarService:
             )
             created_event = _execute_with_retry(req.execute)
         except HttpError as exc:
-            # Fallback en caso de que la cuenta de servicio no cuente con Domain-Wide Delegation
-            if "forbiddenForServiceAccounts" in str(
-                exc
-            ) or "cannot invite attendees" in str(exc):
+            if _is_domain_delegation_error(exc):
                 logger.warning(
                     "Service Account sin Domain-Wide Delegation: registrando participantes en la descripción."
                 )
-                body.pop("attendees", None)
-                if event_data.attendees:
-                    attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
-                    current_desc = str(body.get("description") or "")
-                    body["description"] = f"{current_desc}{attendees_note}"
+                _apply_attendees_fallback(body, event_data.attendees)
 
                 try:
                     retry_req = client.events().insert(
@@ -355,34 +434,7 @@ class CalendarService:
                 f"Evento no encontrado en Google Calendar: {exc.reason}"
             ) from exc
 
-        patch_body: dict[str, Any] = {}
-        if event_data.summary is not None:
-            patch_body["summary"] = event_data.summary
-        if event_data.description is not None:
-            patch_body["description"] = event_data.description
-        if event_data.location is not None:
-            patch_body["location"] = event_data.location
-
-        time_zone = (
-            event_data.time_zone
-            or existing.get("start", {}).get("timeZone")
-            or "America/Santiago"
-        )
-
-        if event_data.start_time is not None:
-            patch_body["start"] = {
-                "dateTime": event_data.start_time.isoformat(),
-                "timeZone": time_zone,
-            }
-        if event_data.end_time is not None:
-            patch_body["end"] = {
-                "dateTime": event_data.end_time.isoformat(),
-                "timeZone": time_zone,
-            }
-        if event_data.attendees is not None:
-            patch_body["attendees"] = [
-                {"email": email} for email in event_data.attendees
-            ]
+        patch_body = _build_patch_event_body(event_data, existing)
 
         try:
             req = client.events().patch(
@@ -393,17 +445,11 @@ class CalendarService:
             )
             updated_event = _execute_with_retry(req.execute)
         except HttpError as exc:
-            if "forbiddenForServiceAccounts" in str(
-                exc
-            ) or "cannot invite attendees" in str(exc):
+            if _is_domain_delegation_error(exc):
                 logger.warning(
                     "Service Account sin Domain-Wide Delegation: actualizando participantes en descripción."
                 )
-                patch_body.pop("attendees", None)
-                if event_data.attendees:
-                    attendees_note = f"\n\nParticipantes convocados: {', '.join(event_data.attendees)}"
-                    current_desc = str(patch_body.get("description") or "")
-                    patch_body["description"] = f"{current_desc}{attendees_note}"
+                _apply_attendees_fallback(patch_body, event_data.attendees or [])
 
                 try:
                     retry_req = client.events().patch(
