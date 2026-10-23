@@ -1,120 +1,144 @@
 """Esquemas Pydantic para el módulo application_call (convocatorias).
 
-Modela el flujo de convocatorias dirigidas según el modelo de la v4 del PDF:
-1. El coordinador abre una convocatoria (application_call) para una actividad
-   filtrando por facultades/carreras (relación 1:1 con la actividad).
-2. El backend invita a los laborantes que calzan con el filtro
-   (application_attend queda pendiente: sin fecha de confirmación).
-3. Cada laborante confirma su disponibilidad (application_attend.attend_date).
-4. El coordinador acepta a los laborantes confirmados (application_attend.approved),
-   que quedan registrados en activity_staff con su asistencia.
+Modela el flujo de postulación y selección según el modelo aprobado (v5 del PDF):
+1. El coordinador abre una convocatoria (application_calls) para una actividad,
+   opcionalmente restringiendo las carreras destinatarias (application_call_degrees).
+2. Los laborantes habilitados postulan (call_applications) aceptando o rechazando.
+3. El coordinador consulta las postulaciones en orden de llegada (application_responded_at)
+   y confirma la selección: los elegidos pasan a "seleccionada" y quedan en
+   activity_staff; el resto de las aceptadas pasa a "en_espera" y la convocatoria se cierra.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.modules.application_call.models.application_call_model import CallStatus
+from app.modules.application_call.models.call_application_model import (
+    ApplicationStatus,
+)
+
 
 class ApplicationCallCreate(BaseModel):
-    """Datos para abrir una convocatoria (application_call) sobre una actividad."""
+    """Datos para abrir una convocatoria (application_calls) sobre una actividad."""
 
-    activity_id: int = Field(
+    activity_id: str = Field(
         ...,
-        description="Identificador de la actividad a la que pertenece la convocatoria.",
+        max_length=1024,
+        description=(
+            "Identificador de la actividad convocada (id de Google Calendar, "
+            "columna activities.id_activity de tipo String(1024))."
+        ),
+        examples=["abc123def456ghi789"],
     )
-    faculty_filter: list[int] | None = Field(
+    degree_ids: list[int] | None = Field(
         default=None,
         description=(
-            "Lista de identificadores de facultades cuyos laborantes pueden "
-            "participar. 'null' significa que todas las facultades pueden participar."
+            "Carreras destinatarias de la convocatoria (tabla "
+            "application_call_degrees). 'null' o lista vacía significa que "
+            "pueden postular laborantes de todas las carreras."
         ),
-    )
-    degree_filter: list[int] | None = Field(
-        default=None,
-        description=(
-            "Lista de identificadores de carreras cuyos laborantes pueden "
-            "participar. 'null' significa que todas las carreras pueden participar."
-        ),
-    )
-    invited_staff_ids: list[int] = Field(
-        ...,
-        description=(
-            "Lista de identificadores de laborantes invitados. "
-            "TEMPORAL en la maqueta: en la implementación final el backend "
-            "deriva esta lista automáticamente desde los filtros de "
-            "facultad/carrera contra la tabla student_staff."
-        ),
-    )
-
-
-class AttendCounts(BaseModel):
-    """Conteo de asistentes (application_attend) por estado dentro de una convocatoria."""
-
-    pendiente: int = Field(
-        0,
-        description="Invitados que aún no confirman su disponibilidad.",
-    )
-    confirmado: int = Field(
-        0,
-        description=(
-            "Invitados que confirmaron asistencia (attend_date) pero aún no "
-            "son aceptados por el coordinador (approved = false)."
-        ),
-    )
-    aprobado: int = Field(
-        0,
-        description="Invitados aceptados por el coordinador (approved = true).",
-    )
-
-
-class ApplicationCallResponse(BaseModel):
-    """Respuesta con los datos de una convocatoria (application_call) y sus estadísticas."""
-
-    id_application: int
-    activity_id: int
-    faculty_filter: list[int] | None = None
-    degree_filter: list[int] | None = None
-    created_at: datetime
-    attend_counts: AttendCounts
-
-
-class ApplicationCallAssignRequest(BaseModel):
-    """DTO de API (no es una tabla del PDF) con los laborantes que el coordinador elige aceptar."""
-
-    staff_ids: list[int] = Field(
-        ...,
-        description="Identificadores de los laborantes confirmados a aceptar en la convocatoria.",
         examples=[[1, 3]],
     )
 
 
-class ApplicationCallAssignResponse(BaseModel):
-    """Resultado de la aceptación de laborantes confirmados a la actividad."""
+class ApplicationCallResponse(BaseModel):
+    """Respuesta con los datos de una convocatoria y sus estadísticas."""
+
+    id_call: int
+    activity_id: str
+    call_status: CallStatus
+    call_created_at: datetime
+    degree_ids: list[int] = Field(
+        ...,
+        description="Carreras destinatarias; vacío si pueden postular todas.",
+    )
+    counts: CallCounts
+
+
+class CallCounts(BaseModel):
+    """Conteo de postulaciones (call_applications) por estado dentro de una convocatoria."""
+
+    aceptada: int = Field(
+        0,
+        description="Laborantes que aceptaron y aún no han sido seleccionados ni en espera.",
+    )
+    rechazada: int = Field(
+        0,
+        description="Laborantes que rechazaron la convocatoria.",
+    )
+    seleccionada: int = Field(
+        0,
+        description="Laborantes seleccionados para la actividad (registrados en activity_staff).",
+    )
+    en_espera: int = Field(
+        0,
+        description="Laborantes aceptados que quedaron en lista de espera tras confirmar la selección.",
+    )
+
+
+class CallApplicationCreate(BaseModel):
+    """Datos para postular (aceptar o rechazar) a una convocatoria abierta."""
+
+    status: Literal["aceptada", "rechazada"] = Field(
+        "aceptada",
+        description=(
+            "Respuesta del laborante a la convocatoria. Solo se puede aceptar "
+            "o rechazar al postular; los demás estados los asigna el coordinador."
+        ),
+        examples=["aceptada"],
+    )
+
+
+class CallApplicationResponse(BaseModel):
+    """Respuesta de un laborante a una convocatoria, con sus datos de identificación."""
 
     id_application: int
-    assigned_staff_ids: list[int] = Field(
+    id_call: int
+    staff_id: int
+    status: ApplicationStatus
+    responded_at: datetime = Field(
         ...,
         description=(
-            "Identificadores de los laborantes aceptados por el coordinador "
-            "(application_attend.approved = true)."
+            "Fecha y hora de la última respuesta. Define el orden de llegada "
+            "y la posición en la lista de espera."
         ),
     )
-
-
-class ApplicationAttendResponse(BaseModel):
-    """Respuesta con el estado de un asistente (application_attend) de la convocatoria."""
-
-    id_attend: int
-    application_id: int
-    staff_id: int
-    attend_date: datetime | None = Field(
+    staff_name: str
+    staff_email: str
+    degree_name: str | None = Field(
         default=None,
+        description="Carrera del laborante; None si no tiene carrera registrada.",
+    )
+
+
+class ApplicationStatusUpdate(BaseModel):
+    """Cambio de estado de una postulación por parte del coordinador."""
+
+    status: ApplicationStatus = Field(
+        ...,
         description=(
-            "Fecha y hora en que el laborante confirmó su disponibilidad. "
-            "None = pendiente de respuesta."
+            "Nuevo estado de la postulación. El servicio valida las "
+            "transiciones permitidas del diagrama de estados."
         ),
+        examples=["seleccionada"],
     )
-    approved: bool = Field(
-        False,
-        description="Indica si el coordinador aceptó al laborante para la actividad.",
+
+
+class ConfirmSelectionRequest(BaseModel):
+    """Selección de laborantes a confirmar en una convocatoria (una sola transacción)."""
+
+    selected_ids: list[int] = Field(
+        ...,
+        description=(
+            "Identificadores de las postulaciones elegidas. Cada elegido pasa "
+            "a 'seleccionada' y se registra en activity_staff; el resto de las "
+            "'aceptada' pasa a 'en_espera' y la convocatoria se cierra. "
+            "Lista vacía = cerrar sin seleccionar a nadie."
+        ),
+        examples=[[2, 5]],
     )
+
+
+
