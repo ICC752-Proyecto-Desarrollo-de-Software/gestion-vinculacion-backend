@@ -15,6 +15,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
     ApplicationCallResponse,
     ApplicationStatusUpdate,
+    AvailableCallResponse,
     CallApplicationCreate,
     CallApplicationResponse,
     ConfirmSelectionRequest,
@@ -72,6 +73,21 @@ async def list_application_calls(
     """Retorna todas las convocatorias con sus conteos de postulaciones."""
     service = ApplicationCallService(db)
     return await service.list_calls()
+
+
+@router.get(
+    "/available",
+    response_model=list[AvailableCallResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Listar convocatorias disponibles para el laborante (Solo Laborante)",
+)
+async def list_available_calls(
+    db: AsyncSession = Depends(get_db),
+    student: FirebaseUserSchema = Depends(student_staff_guard),
+) -> list[AvailableCallResponse]:
+    """Retorna las convocatorias abiertas visibles para el laborante autenticado."""
+    service = ApplicationCallService(db)
+    return await service.list_available_calls(student)
 
 
 @router.get(
@@ -144,7 +160,7 @@ async def confirm_selection(
 
     Los elegidos pasan a 'seleccionada' (y se registran en activity_staff),
     el resto de las aceptadas a 'en_espera'. Una selección vacía es válida
-    y cierra la convocatoria sin seleccionados. Correos: fuera de alcance.
+    y cierra la convocatoria sin seleccionados..
     """
     service = ApplicationCallService(db)
     return await service.confirm_selection(call_id, data)

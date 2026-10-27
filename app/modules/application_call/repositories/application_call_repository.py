@@ -5,12 +5,12 @@ No contiene lógica de negocio ni dependencias de capas superiores.
 El commit/rollback lo controla el servicio.
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth.models.user_model import User
-from app.modules.activities.models.activity_model import Activity
+from app.modules.activities.models.activity_model import Activity, ActivityStatus
 from app.modules.application_call.models.activity_staff_model import ActivityStaff
 from app.modules.application_call.models.application_call_degree_model import (
     ApplicationCallDegree,
@@ -76,6 +76,65 @@ async def list_calls(session: AsyncSession) -> list[ApplicationCall]:
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def list_available_calls(
+    session: AsyncSession,
+    staff_id: int,
+    degree_id: int,
+) -> list[tuple[ApplicationCall, CallApplication | None]]:
+    """Lista las convocatorias abiertas visibles para un laborante.
+
+    Aplica las condiciones del flujo: la convocatoria está abierta, su
+    actividad no está cancelada ni finalizada y la carrera del laborante está
+    habilitada (o la convocatoria no restringe carreras). Incluye la
+    postulación del laborante, si ya respondió.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        staff_id (int): Identificador del laborante autenticado.
+        degree_id (int): Identificador de la carrera del laborante.
+
+    Returns:
+        list[tuple[ApplicationCall, CallApplication | None]]: Convocatorias con
+            la postulación del laborante (None si aún no responde), ordenadas
+            por fecha de inicio de la actividad.
+    """
+    has_degree_filter = exists().where(
+        ApplicationCallDegree.call_degree_id_call == ApplicationCall.id_call
+    )
+    matches_degree = exists().where(
+        and_(
+            ApplicationCallDegree.call_degree_id_call == ApplicationCall.id_call,
+            ApplicationCallDegree.call_degree_id_degree == degree_id,
+        )
+    )
+    stmt = (
+        select(ApplicationCall, CallApplication)
+        .join(Activity, Activity.id_activity == ApplicationCall.call_id_activity)
+        .outerjoin(
+            CallApplication,
+            and_(
+                CallApplication.application_id_call == ApplicationCall.id_call,
+                CallApplication.application_id_staff == staff_id,
+            ),
+        )
+        .options(
+            selectinload(ApplicationCall.degrees).selectinload(
+                ApplicationCallDegree.degree
+            )
+        )
+        .where(
+            ApplicationCall.call_status == CallStatus.OPEN,
+            Activity.activity_status.notin_(
+                (ActivityStatus.CANCELLED, ActivityStatus.FINISHED)
+            ),
+            or_(~has_degree_filter, matches_degree),
+        )
+        .order_by(Activity.activity_start_datetime.asc())
+    )
+    result = await session.execute(stmt)
+    return [(call, application) for call, application in result.all()]
 
 
 async def create_call(

@@ -141,4 +141,22 @@ class ConfirmSelectionRequest(BaseModel):
     )
 
 
+class AvailableCallResponse(BaseModel):
+    """Convocatoria abierta visible para un laborante y su respuesta actual."""
 
+    id_call: int
+    activity_id: str
+    call_status: CallStatus
+    call_created_at: datetime
+    degree_ids: list[int] = Field(
+        ...,
+        description="Carreras destinatarias; vacío si pueden postular todas.",
+    )
+    my_status: ApplicationStatus | None = Field(
+        default=None,
+        description=(
+            "Respuesta del laborante autenticado en esta convocatoria. "
+            "None si todavía no ha postulado."
+        ),
+        examples=["aceptada"],
+    )

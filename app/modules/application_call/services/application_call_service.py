@@ -40,6 +40,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
     ApplicationCallResponse,
     ApplicationStatusUpdate,
+    AvailableCallResponse,
     CallApplicationCreate,
     CallApplicationResponse,
     CallCounts,
@@ -297,6 +298,38 @@ class ApplicationCallService:
             response.counts = await self._get_counts(call.id_call)
             responses.append(response)
         return responses
+
+    async def list_available_calls(
+        self, firebase_user: FirebaseUserSchema
+    ) -> list[AvailableCallResponse]:
+        """Lista las convocatorias abiertas visibles para el laborante autenticado.
+
+        Args:
+            firebase_user (FirebaseUserSchema): Laborante autenticado.
+
+        Returns:
+            list[AvailableCallResponse]: Convocatorias abiertas de su carrera (o
+                sin restricción), ordenadas por fecha de inicio de la actividad,
+                con su respuesta actual en `my_status`.
+
+        Raises:
+            HTTPException: 403 si no tiene perfil de laborante aprobado.
+        """
+        staff = await self._resolve_staff_or_403(firebase_user)
+        rows = await application_call_repository.list_available_calls(
+            self.session, staff.id_staff, staff.staff_id_degree
+        )
+        return [
+            AvailableCallResponse(
+                id_call=call.id_call,
+                activity_id=call.call_id_activity,
+                call_status=call.call_status,
+                call_created_at=call.call_created_at,
+                degree_ids=[degree.call_degree_id_degree for degree in call.degrees],
+                my_status=application.application_status if application else None,
+            )
+            for call, application in rows
+        ]
 
     async def get_call(self, call_id: int) -> ApplicationCallResponse:
         """Obtiene una convocatoria por su ID con sus conteos por estado.
