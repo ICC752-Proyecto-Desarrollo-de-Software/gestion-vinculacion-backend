@@ -76,8 +76,6 @@ jobs:
             type=ref,event=branch
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
-            cache-from: type=gha
-            cache-to: type=gha,mode=max
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
@@ -86,3 +84,27 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  trigger-deploy:
+    name: Deploy (Trigger deployment)
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    steps:
+      - name: 🚀 Trigger deployment repository workflow
+        # Descomentar cuando la VPS esté activa y exista el secret DEPLOY_REPO_TOKEN
+        # env:
+        #   GH_TOKEN: ${{ secrets.DEPLOY_REPO_TOKEN }}
+        run: |
+          echo "Pipeline completed up to the deploy stage."
+          echo "Deployment pending: VPS not active yet, dispatch is commented out."
+          echo "Target repo: ${GITHUB_REPOSITORY_OWNER}/gestion-vinculacion-deployment"
+          echo "Event type:  backend-updated"
+          echo "Image:       ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}"
+          echo "Commit:      ${GITHUB_SHA}"
+          # gh api repos/${GITHUB_REPOSITORY_OWNER}/gestion-vinculacion-deployment/dispatches \
+          #   -f event_type=backend-updated \
+          #   -f "client_payload[service]=backend" \
+          #   -f "client_payload[tag]=sha-${GITHUB_SHA::7}"
