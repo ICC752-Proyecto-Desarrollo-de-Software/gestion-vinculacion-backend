@@ -236,3 +236,32 @@ async def update_staff_status(
     staff.staff_status = new_status
     await session.flush()
     return staff
+
+
+async def get_all_staff(
+    session: AsyncSession,
+    statuses: list[StaffStatus] | None = None,
+) -> list[StudentStaff]:
+    """Obtiene todos los laborantes registrados con sus relaciones cargadas.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        statuses (list[StaffStatus] | None): Lista opcional de estados para filtrar.
+
+    Returns:
+        list[StudentStaff]: Lista de entidades StudentStaff persistidas.
+    """
+    stmt = (
+        select(StudentStaff)
+        .options(
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+            selectinload(StudentStaff.user),
+        )
+        .order_by(StudentStaff.id_staff.asc())
+    )
+    if statuses:
+        stmt = stmt.where(StudentStaff.staff_status.in_(statuses))
+
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
