@@ -7,8 +7,9 @@ automática de actividades programadas.
 import os
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build

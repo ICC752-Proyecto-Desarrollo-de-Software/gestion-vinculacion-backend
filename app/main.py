@@ -9,7 +9,9 @@ from app.api.router import api_router
 from app.auth.services.auth_service import initialize_firebase
 from app.core.config import settings
 from app.shared.calendar.services.calendar_service import get_calendar_service
-from app.shared.calendar.services.calendar_watch_scheduler import calendar_watch_scheduler
+from app.shared.calendar.services.calendar_watch_scheduler import (
+    calendar_watch_scheduler,
+)
 
 
 @asynccontextmanager

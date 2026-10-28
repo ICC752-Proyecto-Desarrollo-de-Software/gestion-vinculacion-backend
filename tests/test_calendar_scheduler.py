@@ -1,6 +1,6 @@
 """Pruebas unitarias para el planificador y ciclo de vida de Google Calendar Watch."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -54,11 +54,11 @@ async def test_scheduler_subscribes_and_stops_cleanly():
 def test_calculate_sleep_duration_dynamic():
     """Valida el cálculo dinámico del tiempo de sueño descontando 24 horas a la expiración."""
     import time
+
     from app.shared.calendar.services.calendar_watch_scheduler import (
-        _calculate_sleep_duration,
         DEFAULT_RENEWAL_INTERVAL_SECONDS,
-        EXPIRATION_SAFETY_MARGIN_SECONDS,
         MINIMUM_WAIT_SECONDS,
+        _calculate_sleep_duration,
     )
 
     # 1. Fallback cuando es None o inválido
