@@ -222,6 +222,9 @@ def test_list_degrees_endpoint_faculty_not_found():
             client = TestClient(app)
             response = client.get("/api/academic/degrees?faculty_id=999")
             assert response.status_code == 404
-            assert response.json()["detail"] == "La facultad con id 999 no existe en el sistema."
+            assert (
+                response.json()["detail"]
+                == "La facultad con id 999 no existe en el sistema."
+            )
         finally:
             app.dependency_overrides.clear()

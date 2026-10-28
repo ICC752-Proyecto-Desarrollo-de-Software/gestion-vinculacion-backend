@@ -25,4 +25,3 @@ api_router.include_router(activities_router)
 api_router.include_router(application_call_router)
 api_router.include_router(student_staff_router)
 api_router.include_router(calendar_router)
-

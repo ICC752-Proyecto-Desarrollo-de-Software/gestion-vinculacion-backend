@@ -31,9 +31,7 @@ from app.modules.student_staff.models.student_staff_model import StudentStaff
 # --------------------------------------------------------------------------
 
 
-async def get_call_by_id(
-    session: AsyncSession, call_id: int
-) -> ApplicationCall | None:
+async def get_call_by_id(session: AsyncSession, call_id: int) -> ApplicationCall | None:
     """Obtiene una convocatoria por su ID cargando sus carreras destinatarias.
 
     Args:
@@ -78,9 +76,7 @@ async def list_calls(session: AsyncSession) -> list[ApplicationCall]:
     return list(result.scalars().all())
 
 
-async def create_call(
-    session: AsyncSession, activity_id: str
-) -> ApplicationCall:
+async def create_call(session: AsyncSession, activity_id: str) -> ApplicationCall:
     """Crea una convocatoria para una actividad (estado por defecto: abierta).
 
     Args:
@@ -118,9 +114,7 @@ async def create_call_degree(
     return call_degree
 
 
-async def list_degree_ids_by_call(
-    session: AsyncSession, call_id: int
-) -> list[int]:
+async def list_degree_ids_by_call(session: AsyncSession, call_id: int) -> list[int]:
     """Lista los IDs de las carreras destinatarias de una convocatoria.
 
     Args:
@@ -199,9 +193,7 @@ async def get_degrees_by_ids(
 # --------------------------------------------------------------------------
 
 
-async def get_staff_by_email(
-    session: AsyncSession, email: str
-) -> StudentStaff | None:
+async def get_staff_by_email(session: AsyncSession, email: str) -> StudentStaff | None:
     """Obtiene el perfil de laborante a través del correo institucional del usuario.
 
     Args:
@@ -316,9 +308,7 @@ async def list_applications_by_call(
         .join(StudentStaff.user)
         .join(StudentStaff.degree)
         .options(
-            selectinload(CallApplication.student_staff).selectinload(
-                StudentStaff.user
-            ),
+            selectinload(CallApplication.student_staff).selectinload(StudentStaff.user),
             selectinload(CallApplication.student_staff).selectinload(
                 StudentStaff.degree
             ),
@@ -348,9 +338,7 @@ async def get_application_by_id(
         .join(StudentStaff.user)
         .join(StudentStaff.degree)
         .options(
-            selectinload(CallApplication.student_staff).selectinload(
-                StudentStaff.user
-            ),
+            selectinload(CallApplication.student_staff).selectinload(StudentStaff.user),
             selectinload(CallApplication.student_staff).selectinload(
                 StudentStaff.degree
             ),

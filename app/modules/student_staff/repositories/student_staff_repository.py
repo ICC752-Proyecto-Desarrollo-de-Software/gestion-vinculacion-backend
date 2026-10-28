@@ -17,9 +17,7 @@ from app.modules.student_staff.models.student_staff_model import (
 )
 
 
-async def get_staff_by_id(
-    session: AsyncSession, staff_id: int
-) -> StudentStaff | None:
+async def get_staff_by_id(session: AsyncSession, staff_id: int) -> StudentStaff | None:
     """Obtiene un laborante por su ID primario cargando sus relaciones de carrera, facultad y usuario.
 
     Args:
@@ -65,9 +63,7 @@ async def get_staff_by_user_id(
     return result.scalars().first()
 
 
-async def get_staff_by_email(
-    session: AsyncSession, email: str
-) -> StudentStaff | None:
+async def get_staff_by_email(session: AsyncSession, email: str) -> StudentStaff | None:
     """Obtiene el registro de laborante a través del correo institucional del usuario.
 
     Args:
@@ -90,9 +86,7 @@ async def get_staff_by_email(
     return result.scalars().first()
 
 
-async def get_staff_by_rut(
-    session: AsyncSession, rut: str
-) -> StudentStaff | None:
+async def get_staff_by_rut(session: AsyncSession, rut: str) -> StudentStaff | None:
     """Busca un laborante por su RUT.
 
     Args:
@@ -126,9 +120,7 @@ async def get_staff_by_enrollment(
     return result.scalars().first()
 
 
-async def get_degree_by_id(
-    session: AsyncSession, degree_id: int
-) -> Degree | None:
+async def get_degree_by_id(session: AsyncSession, degree_id: int) -> Degree | None:
     """Obtiene una carrera por su ID, incluyendo la facultad asociada.
 
     Args:
@@ -147,9 +139,7 @@ async def get_degree_by_id(
     return result.scalars().first()
 
 
-async def get_role_by_type(
-    session: AsyncSession, role_type: str
-) -> Role | None:
+async def get_role_by_type(session: AsyncSession, role_type: str) -> Role | None:
     """Obtiene un rol por su tipo descriptivo (ej: 'laborante').
 
     Args:
@@ -164,9 +154,7 @@ async def get_role_by_type(
     return result.scalars().first()
 
 
-async def get_user_by_email(
-    session: AsyncSession, email: str
-) -> User | None:
+async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
     """Obtiene un usuario por su correo electrónico.
 
     Args:

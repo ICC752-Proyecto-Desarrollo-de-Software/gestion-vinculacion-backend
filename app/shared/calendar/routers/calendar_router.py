@@ -49,7 +49,6 @@ async def _run_background_sync(calendar_service: CalendarService) -> None:
         break
 
 
-
 @router.get(
     "/status",
     status_code=status.HTTP_200_OK,
@@ -80,9 +79,12 @@ async def calendar_status(
 async def receive_calendar_notifications(
     background_tasks: BackgroundTasks,
     x_goog_channel_id: str | None = Header(default=None, alias="X-Goog-Channel-ID"),
-
-    x_goog_channel_token: str | None = Header(default=None, alias="X-Goog-Channel-Token"),
-    x_goog_resource_state: str | None = Header(default=None, alias="X-Goog-Resource-State"),
+    x_goog_channel_token: str | None = Header(
+        default=None, alias="X-Goog-Channel-Token"
+    ),
+    x_goog_resource_state: str | None = Header(
+        default=None, alias="X-Goog-Resource-State"
+    ),
     calendar_service: CalendarService = Depends(get_calendar_service),
 ) -> dict[str, str]:
     """Recibe pings de Google Calendar ante cambios de eventos.
