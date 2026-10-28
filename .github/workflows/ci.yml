@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, develop]
+
+# Utilza las ultimas version dispionibles en el Github Marketplace Actions 28/10/2026
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1 
+      
+      - name: astral-sh/setup-uv
+        uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Ruff check
+        run: uv run ruff check .
+
+      - name: Ruff format
+        run: uv run ruff format --check .
