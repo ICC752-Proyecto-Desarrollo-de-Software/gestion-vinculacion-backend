@@ -73,7 +73,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=ref,event=branch 
+            type=ref,event=branch
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
             cache-from: type=gha
@@ -86,4 +86,3 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-
