@@ -9,7 +9,6 @@ from app.modules.activities.models.activity_model import ActivityStatus, Activit
 
 
 class ActivityBase(BaseModel):
-
     """Atributos comunes para la gestión de una actividad de vinculación."""
 
     title: str = Field(
@@ -22,7 +21,9 @@ class ActivityBase(BaseModel):
     description: str | None = Field(
         default=None,
         description="Descripción detallada de la actividad o notas operativas.",
-        examples=["Presentación de carreras de ingeniería para estudiantes de cuarto medio."],
+        examples=[
+            "Presentación de carreras de ingeniería para estudiantes de cuarto medio."
+        ],
     )
     location: str | None = Field(
         default=None,
@@ -66,7 +67,6 @@ class ActivityBase(BaseModel):
 
 class ActivityCreate(ActivityBase):
     """Payload de entrada para registrar una nueva actividad."""
-
 
 
 class ActivityUpdate(BaseModel):

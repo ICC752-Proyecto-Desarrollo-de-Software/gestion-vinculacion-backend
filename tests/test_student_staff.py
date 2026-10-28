@@ -317,8 +317,12 @@ def test_get_all_staff_endpoint_unauthorized():
 async def test_staff_service_get_all_staff():
     """Valida que StaffService.get_all_staff llame al repositorio y mapee a StaffProfileResponse."""
     mock_session = AsyncMock()
-    mock_faculty = Faculty(id_faculty=1, faculty_name="Facultad de Ingeniería", faculty_alias="FICA")
-    mock_degree = Degree(id_degree=1, degree_name="Ingeniería Informática", degree_id_faculty=1)
+    mock_faculty = Faculty(
+        id_faculty=1, faculty_name="Facultad de Ingeniería", faculty_alias="FICA"
+    )
+    mock_degree = Degree(
+        id_degree=1, degree_name="Ingeniería Informática", degree_id_faculty=1
+    )
     mock_degree.faculty = mock_faculty
 
     mock_user = User(
@@ -360,4 +364,3 @@ async def test_staff_service_get_all_staff():
         assert result[0].degree is not None
         assert result[0].degree.degree_name == "Ingeniería Informática"
         assert result[0].degree.faculty_alias == "FICA"
-

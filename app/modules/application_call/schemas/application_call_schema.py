@@ -139,6 +139,3 @@ class ConfirmSelectionRequest(BaseModel):
         ),
         examples=[[2, 5]],
     )
-
-
-

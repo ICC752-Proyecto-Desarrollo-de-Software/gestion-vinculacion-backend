@@ -40,7 +40,9 @@ class StaffProfileCreate(BaseModel):
         max_length=20,
         description="Número de matrícula UFRO (ej: 20230001)",
     )
-    id_degree: int = Field(..., description="Identificador de la carrera en el catálogo")
+    id_degree: int = Field(
+        ..., description="Identificador de la carrera en el catálogo"
+    )
     phone: str | None = Field(
         None, max_length=20, description="Número de teléfono de contacto"
     )

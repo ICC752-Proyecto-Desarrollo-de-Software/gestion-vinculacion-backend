@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Script para precargar los roles básicos del sistema en PostgreSQL.
 
 Es idempotente: si el rol ya existe, no hace nada; si no existe, lo inserta.

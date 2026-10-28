@@ -283,4 +283,3 @@ class StaffService:
             self.session, statuses=statuses
         )
         return [self._build_profile_response(staff) for staff in staff_list]
-

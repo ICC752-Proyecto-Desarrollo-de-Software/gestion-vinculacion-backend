@@ -19,7 +19,6 @@ from app.modules.activities.models.activity_model import (
 
 
 class ActivityRepository:
-
     """Maneja las operaciones de persistencia y consulta para las actividades."""
 
     def __init__(self, db: AsyncSession) -> None:
@@ -113,7 +112,9 @@ class ActivityRepository:
         await self.db.refresh(activity)
         return activity
 
-    async def update_status(self, activity: Activity, new_status: ActivityStatus) -> Activity:
+    async def update_status(
+        self, activity: Activity, new_status: ActivityStatus
+    ) -> Activity:
         """Actualiza el estado operativo de una actividad en la base de datos.
 
         Args:

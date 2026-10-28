@@ -77,7 +77,9 @@ class CalendarWatchScheduler:
         if not self._calendar_service:
             raise RuntimeError("CalendarService no inicializado en el scheduler.")
 
-        logger.info(f"Registrando canal de notificaciones push en Google Calendar: {webhook_url}")
+        logger.info(
+            f"Registrando canal de notificaciones push en Google Calendar: {webhook_url}"
+        )
         res = self._calendar_service.watch_events(
             callback_url=webhook_url,
             token=settings.GOOGLE_CALENDAR_WEBHOOK_SECRET,
@@ -131,7 +133,9 @@ class CalendarWatchScheduler:
                 if not settings.GOOGLE_CALENDAR_WEBHOOK_URL:
                     break
 
-                logger.info("Iniciando renovación periódica del canal de Google Calendar...")
+                logger.info(
+                    "Iniciando renovación periódica del canal de Google Calendar..."
+                )
                 # Cancelar canal anterior de forma limpia
                 self._stop_active_channel()
 
@@ -188,4 +192,3 @@ class CalendarWatchScheduler:
 
 # Instancia singleton para el ciclo de vida de la aplicación
 calendar_watch_scheduler = CalendarWatchScheduler()
-

@@ -9,19 +9,30 @@ from app.modules.activities.services.activity_service import _compute_effective_
 def test_compute_effective_status_scheduled_future():
     """Actividad con fecha fin en el futuro se mantiene programada."""
     future = datetime.now(UTC) + timedelta(days=2)
-    assert _compute_effective_status(ActivityStatus.SCHEDULED, future) == ActivityStatus.SCHEDULED
+    assert (
+        _compute_effective_status(ActivityStatus.SCHEDULED, future)
+        == ActivityStatus.SCHEDULED
+    )
 
 
 def test_compute_effective_status_scheduled_past():
     """Actividad con fecha fin en el pasado transiciona automáticamente a finalizada."""
     past = datetime.now(UTC) - timedelta(hours=1)
-    assert _compute_effective_status(ActivityStatus.SCHEDULED, past) == ActivityStatus.FINISHED
+    assert (
+        _compute_effective_status(ActivityStatus.SCHEDULED, past)
+        == ActivityStatus.FINISHED
+    )
 
 
 def test_compute_effective_status_cancelled_preserved():
     """Actividad cancelada permanece cancelada independientemente de la fecha."""
     past = datetime.now(UTC) - timedelta(days=5)
     future = datetime.now(UTC) + timedelta(days=5)
-    assert _compute_effective_status(ActivityStatus.CANCELLED, past) == ActivityStatus.CANCELLED
-    assert _compute_effective_status(ActivityStatus.CANCELLED, future) == ActivityStatus.CANCELLED
-
+    assert (
+        _compute_effective_status(ActivityStatus.CANCELLED, past)
+        == ActivityStatus.CANCELLED
+    )
+    assert (
+        _compute_effective_status(ActivityStatus.CANCELLED, future)
+        == ActivityStatus.CANCELLED
+    )

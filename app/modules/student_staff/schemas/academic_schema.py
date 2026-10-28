@@ -26,6 +26,4 @@ class DegreeResponse(BaseModel):
     faculty_name: str | None = Field(
         None, description="Nombre formal de la facultad asociada"
     )
-    faculty_alias: str | None = Field(
-        None, description="Sigla de la facultad asociada"
-    )
+    faculty_alias: str | None = Field(None, description="Sigla de la facultad asociada")

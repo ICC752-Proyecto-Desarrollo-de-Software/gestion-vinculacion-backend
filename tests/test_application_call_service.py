@@ -1,4 +1,4 @@
-﻿from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -44,13 +44,15 @@ def service(mock_session):
 
 @pytest.fixture
 def firebase_user_student():
-    return FirebaseUserSchema(uid='student-uid', email='laborante@ufromail.cl', name='Estudiante Laborante')
+    return FirebaseUserSchema(
+        uid="student-uid", email="laborante@ufromail.cl", name="Estudiante Laborante"
+    )
 
 
 @pytest.fixture
 def fake_activity():
     activity = MagicMock()
-    activity.id_activity = 'act-001'
+    activity.id_activity = "act-001"
     return activity
 
 
@@ -58,7 +60,7 @@ def fake_activity():
 def fake_call_open():
     call = MagicMock(spec=ApplicationCall)
     call.id_call = 1
-    call.call_id_activity = 'act-001'
+    call.call_id_activity = "act-001"
     call.call_status = CallStatus.OPEN
     call.call_created_at = MagicMock()
     call.degrees = []
@@ -69,7 +71,7 @@ def fake_call_open():
 def fake_call_closed():
     call = MagicMock(spec=ApplicationCall)
     call.id_call = 2
-    call.call_id_activity = 'act-002'
+    call.call_id_activity = "act-002"
     call.call_status = CallStatus.CLOSED
     call.call_created_at = MagicMock()
     call.degrees = []
@@ -84,24 +86,26 @@ def fake_staff_approved():
     staff.staff_status = StaffStatus.APPROVED
     staff.staff_id_degree = 1
     staff.user = MagicMock()
-    staff.user.user_email = 'laborante@ufromail.cl'
-    staff.user.user_name = 'Estudiante'
-    staff.user.user_lastname = 'Laborante'
+    staff.user.user_email = "laborante@ufromail.cl"
+    staff.user.user_name = "Estudiante"
+    staff.user.user_lastname = "Laborante"
     staff.degree = MagicMock()
-    staff.degree.degree_name = 'Ing. Civil Informática'
+    staff.degree.degree_name = "Ing. Civil Informática"
     return staff
 
 
 @pytest.mark.anyio
 async def test_create_call_success(service, mock_session, fake_activity):
-    data = ApplicationCallCreate(activity_id='act-001', degree_ids=None)
+    data = ApplicationCallCreate(activity_id="act-001", degree_ids=None)
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=fake_activity)
         mock_repo.get_degrees_by_ids = AsyncMock(return_value=[])
         created_call = MagicMock(spec=ApplicationCall)
         created_call.id_call = 1
-        created_call.call_id_activity = 'act-001'
+        created_call.call_id_activity = "act-001"
         created_call.call_status = CallStatus.OPEN
         created_call.call_created_at = MagicMock()
         created_call.degrees = []
@@ -117,8 +121,10 @@ async def test_create_call_success(service, mock_session, fake_activity):
 
 @pytest.mark.anyio
 async def test_create_call_activity_not_found(service):
-    data = ApplicationCallCreate(activity_id='no-existe', degree_ids=None)
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    data = ApplicationCallCreate(activity_id="no-existe", degree_ids=None)
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=None)
         with pytest.raises(HTTPException) as exc:
             await service.create_call(data)
@@ -126,12 +132,18 @@ async def test_create_call_activity_not_found(service):
 
 
 @pytest.mark.anyio
-async def test_create_call_activity_already_has_call_integrity_error(service, mock_session, fake_activity):
-    data = ApplicationCallCreate(activity_id='act-001', degree_ids=None)
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+async def test_create_call_activity_already_has_call_integrity_error(
+    service, mock_session, fake_activity
+):
+    data = ApplicationCallCreate(activity_id="act-001", degree_ids=None)
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=fake_activity)
         mock_repo.get_degrees_by_ids = AsyncMock(return_value=[])
-        mock_repo.create_call = AsyncMock(side_effect=IntegrityError('dup', {}, Exception()))
+        mock_repo.create_call = AsyncMock(
+            side_effect=IntegrityError("dup", {}, Exception())
+        )
         with pytest.raises(HTTPException) as exc:
             await service.create_call(data)
         assert exc.value.status_code == 409
@@ -139,8 +151,10 @@ async def test_create_call_activity_already_has_call_integrity_error(service, mo
 
 
 @pytest.mark.anyio
-async def test_create_application_success(service, mock_session, firebase_user_student, fake_call_open, fake_staff_approved):
-    data = CallApplicationCreate(status='aceptada')
+async def test_create_application_success(
+    service, mock_session, firebase_user_student, fake_call_open, fake_staff_approved
+):
+    data = CallApplicationCreate(status="aceptada")
     created_app = MagicMock()
     created_app.id_application = 50
     app_full = MagicMock(spec=CallApplication)
@@ -152,14 +166,18 @@ async def test_create_application_success(service, mock_session, firebase_user_s
     app_full.call = fake_call_open
     app_full.student_staff = fake_staff_approved
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(return_value=fake_call_open)
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_degree_ids_by_call = AsyncMock(return_value=[])
         mock_repo.get_application_by_call_and_staff = AsyncMock(return_value=None)
         mock_repo.create_application = AsyncMock(return_value=created_app)
 
-        with patch.object(service, '_get_application_or_404', new_callable=AsyncMock) as mock_get_app:
+        with patch.object(
+            service, "_get_application_or_404", new_callable=AsyncMock
+        ) as mock_get_app:
             mock_get_app.return_value = app_full
             result = await service.create_application(firebase_user_student, 1, data)
             assert result.id_application == 50
@@ -167,9 +185,13 @@ async def test_create_application_success(service, mock_session, firebase_user_s
 
 
 @pytest.mark.anyio
-async def test_create_application_call_closed(service, firebase_user_student, fake_call_closed, fake_staff_approved):
-    data = CallApplicationCreate(status='aceptada')
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+async def test_create_application_call_closed(
+    service, firebase_user_student, fake_call_closed, fake_staff_approved
+):
+    data = CallApplicationCreate(status="aceptada")
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(return_value=fake_call_closed)
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         with pytest.raises(HTTPException) as exc:
@@ -178,11 +200,15 @@ async def test_create_application_call_closed(service, firebase_user_student, fa
 
 
 @pytest.mark.anyio
-async def test_create_application_staff_not_approved(service, firebase_user_student, fake_call_open):
-    data = CallApplicationCreate(status='aceptada')
+async def test_create_application_staff_not_approved(
+    service, firebase_user_student, fake_call_open
+):
+    data = CallApplicationCreate(status="aceptada")
     staff_pending = MagicMock(spec=StudentStaff)
     staff_pending.staff_status = StaffStatus.PENDING
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(return_value=fake_call_open)
         mock_repo.get_staff_by_email = AsyncMock(return_value=staff_pending)
         with pytest.raises(HTTPException) as exc:
@@ -191,9 +217,13 @@ async def test_create_application_staff_not_approved(service, firebase_user_stud
 
 
 @pytest.mark.anyio
-async def test_create_application_out_of_population(service, firebase_user_student, fake_call_open, fake_staff_approved):
-    data = CallApplicationCreate(status='aceptada')
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+async def test_create_application_out_of_population(
+    service, firebase_user_student, fake_call_open, fake_staff_approved
+):
+    data = CallApplicationCreate(status="aceptada")
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(return_value=fake_call_open)
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_degree_ids_by_call = AsyncMock(return_value=[99])
@@ -203,14 +233,20 @@ async def test_create_application_out_of_population(service, firebase_user_stude
 
 
 @pytest.mark.anyio
-async def test_create_application_duplicate_integrity_error(service, mock_session, firebase_user_student, fake_call_open, fake_staff_approved):
-    data = CallApplicationCreate(status='aceptada')
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+async def test_create_application_duplicate_integrity_error(
+    service, mock_session, firebase_user_student, fake_call_open, fake_staff_approved
+):
+    data = CallApplicationCreate(status="aceptada")
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(return_value=fake_call_open)
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_degree_ids_by_call = AsyncMock(return_value=[])
         mock_repo.get_application_by_call_and_staff = AsyncMock(return_value=None)
-        mock_repo.create_application = AsyncMock(side_effect=IntegrityError('dup', {}, Exception()))
+        mock_repo.create_application = AsyncMock(
+            side_effect=IntegrityError("dup", {}, Exception())
+        )
         with pytest.raises(HTTPException) as exc:
             await service.create_application(firebase_user_student, 1, data)
         assert exc.value.status_code == 409
@@ -218,16 +254,20 @@ async def test_create_application_duplicate_integrity_error(service, mock_sessio
 
 
 @pytest.mark.anyio
-async def test_confirm_selection_empty_list_closes_call(service, mock_session, fake_call_open):
+async def test_confirm_selection_empty_list_closes_call(
+    service, mock_session, fake_call_open
+):
     body = ConfirmSelectionRequest(selected_ids=[])
     closed_call = MagicMock(spec=ApplicationCall)
     closed_call.id_call = 1
-    closed_call.call_id_activity = 'act-001'
+    closed_call.call_id_activity = "act-001"
     closed_call.call_status = CallStatus.CLOSED
     closed_call.call_created_at = fake_call_open.call_created_at
     closed_call.degrees = []
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(side_effect=[fake_call_open, closed_call])
         mock_repo.list_applications_by_call = AsyncMock(return_value=[])
         mock_repo.update_call_status = AsyncMock()
@@ -239,11 +279,13 @@ async def test_confirm_selection_empty_list_closes_call(service, mock_session, f
 
 
 @pytest.mark.anyio
-async def test_confirm_selection_partial_creates_staff_and_waitlist(service, mock_session, fake_call_open):
+async def test_confirm_selection_partial_creates_staff_and_waitlist(
+    service, mock_session, fake_call_open
+):
     body = ConfirmSelectionRequest(selected_ids=[100])
     closed_call = MagicMock(spec=ApplicationCall)
     closed_call.id_call = 1
-    closed_call.call_id_activity = 'act-001'
+    closed_call.call_id_activity = "act-001"
     closed_call.call_status = CallStatus.CLOSED
     closed_call.call_created_at = fake_call_open.call_created_at
     closed_call.degrees = []
@@ -257,9 +299,13 @@ async def test_confirm_selection_partial_creates_staff_and_waitlist(service, moc
     app_accepted2.application_status = ApplicationStatus.ACCEPTED
     app_accepted2.application_id_staff = 11
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_call_by_id = AsyncMock(side_effect=[fake_call_open, closed_call])
-        mock_repo.list_applications_by_call = AsyncMock(return_value=[app_accepted1, app_accepted2])
+        mock_repo.list_applications_by_call = AsyncMock(
+            return_value=[app_accepted1, app_accepted2]
+        )
         mock_repo.update_application_status = AsyncMock()
         mock_repo.create_activity_staff = AsyncMock()
         mock_repo.update_call_status = AsyncMock()

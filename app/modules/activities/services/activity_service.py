@@ -36,7 +36,6 @@ from app.shared.calendar.services.calendar_service import CalendarService
 
 
 async def _resolve_coordinator_id(db: AsyncSession, user: FirebaseUserSchema) -> int:
-
     """Obtiene el identificador numérico de coordinador para el usuario autenticado.
 
     Args:
@@ -167,7 +166,11 @@ def _build_activity_response(
         coordinator_name = f"{user.user_name} {user.user_lastname}".strip()
         coordinator_email = user.user_email
 
-    title = calendar_event.summary if calendar_event else f"Actividad ({activity.activity_type.value})"
+    title = (
+        calendar_event.summary
+        if calendar_event
+        else f"Actividad ({activity.activity_type.value})"
+    )
     description = calendar_event.description if calendar_event else None
     location = calendar_event.location if calendar_event else None
     html_link = calendar_event.html_link if calendar_event else None
@@ -259,12 +262,16 @@ class ActivityService:
             loaded = await self.repository.get_by_id(saved_activity.id_activity)
             return _build_activity_response(loaded or saved_activity, created_event)
         except (RuntimeError, ValueError, OSError) as exc:
-            logger.error(f"Error al guardar la actividad en PostgreSQL tras crear en Calendar: {exc}")
+            logger.error(
+                f"Error al guardar la actividad en PostgreSQL tras crear en Calendar: {exc}"
+            )
             # Intentar rollback de Calendar para evitar eventos huérfanos
             try:
                 self.calendar_service.delete_event(created_event.id)
             except (RuntimeError, ValueError, OSError) as rollback_exc:
-                logger.warning(f"No se pudo compensar la creación en Calendar: {rollback_exc}")
+                logger.warning(
+                    f"No se pudo compensar la creación en Calendar: {rollback_exc}"
+                )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Fallo al persistir la actividad en base de datos.",
@@ -337,8 +344,9 @@ class ActivityService:
             )
             calendar_events_map = {e.id: e for e in cal_res.items}
         except (RuntimeError, ValueError, OSError) as exc:
-            logger.warning(f"No se pudieron cargar eventos en lote desde Google Calendar: {exc}")
-
+            logger.warning(
+                f"No se pudieron cargar eventos en lote desde Google Calendar: {exc}"
+            )
 
         items = [
             _build_activity_response(act, calendar_events_map.get(act.id_activity))
@@ -406,7 +414,7 @@ class ActivityService:
         if updated_calendar_event is None:
             try:
                 updated_calendar_event = self.calendar_service.get_event(activity_id)
-            except (RuntimeError, ValueError, OSError):
+            except RuntimeError, ValueError, OSError:
                 pass
 
         return _build_activity_response(updated_activity, updated_calendar_event)
@@ -439,7 +447,6 @@ class ActivityService:
             logger.warning(
                 f"Aviso: no se pudo eliminar el evento {activity_id} de Google Calendar (puede ya haber sido removido): {exc}"
             )
-
 
         # 2. Cancelación lógica en PostgreSQL
         await self.repository.update_status(activity, ActivityStatus.CANCELLED)
