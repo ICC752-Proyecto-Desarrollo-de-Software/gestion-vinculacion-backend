@@ -264,4 +264,3 @@ async def get_all_staff(
 
     result = await session.execute(stmt)
     return list(result.scalars().all())
-
