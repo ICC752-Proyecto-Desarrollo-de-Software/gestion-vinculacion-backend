@@ -92,6 +92,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    # Solo usa el PAT (DEPLOY_REPO_TOKEN); el GITHUB_TOKEN no necesita permisos
+    permissions: {}
     steps:
       - name: 🚀 Trigger deployment repository workflow
         env:
@@ -108,3 +110,4 @@ jobs:
             -f "client_payload[service]=backend" \
             -f "client_payload[tag]=sha-${GITHUB_SHA::7}"
           echo "Dispatch accepted by GitHub API."
+
