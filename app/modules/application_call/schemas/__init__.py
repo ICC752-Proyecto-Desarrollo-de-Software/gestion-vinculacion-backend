@@ -9,6 +9,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     CallApplicationResponse,
     CallCounts,
     ConfirmSelectionRequest,
+    EligibleStaffResponse,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "CallApplicationResponse",
     "CallCounts",
     "ConfirmSelectionRequest",
+    "EligibleStaffResponse",
 ]

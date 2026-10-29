@@ -24,7 +24,11 @@ from app.modules.application_call.models.call_application_model import (
     CallApplication,
 )
 from app.modules.student_staff.models.degree_model import Degree
-from app.modules.student_staff.models.student_staff_model import StudentStaff
+from app.modules.student_staff.models.faculty_model import Faculty
+from app.modules.student_staff.models.student_staff_model import (
+    StaffStatus,
+    StudentStaff,
+)
 
 # --------------------------------------------------------------------------
 # Convocatorias
@@ -249,6 +253,71 @@ async def get_degrees_by_ids(
         list[Degree]: Carreras encontradas (las inexistentes se omiten).
     """
     stmt = select(Degree).where(Degree.id_degree.in_(degree_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_faculties_by_ids(
+    session: AsyncSession, faculty_ids: list[int]
+) -> list[Faculty]:
+    """Obtiene las facultades que existen de una lista de IDs.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        faculty_ids (list[int]): Identificadores de facultades a validar.
+
+    Returns:
+        list[Faculty]: Facultades encontradas (las inexistentes se omiten).
+    """
+    if not faculty_ids:
+        return []
+    stmt = select(Faculty).where(Faculty.id_faculty.in_(faculty_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_degrees_by_faculty_ids(
+    session: AsyncSession, faculty_ids: list[int]
+) -> list[Degree]:
+    """Obtiene todas las carreras pertenecientes a las facultades indicadas.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        faculty_ids (list[int]): Identificadores de facultades.
+
+    Returns:
+        list[Degree]: Carreras encontradas en esas facultades.
+    """
+    if not faculty_ids:
+        return []
+    stmt = select(Degree).where(Degree.degree_id_faculty.in_(faculty_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_eligible_staff_by_degree_ids(
+    session: AsyncSession, degree_ids: list[int] | None
+) -> list[StudentStaff]:
+    """Obtiene laborantes aprobados elegibles según las carreras convocadas.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        degree_ids (list[int] | None): Carreras destinatarias. Si es None o
+            vacío, retorna todos los laborantes aprobados.
+
+    Returns:
+        list[StudentStaff]: Laborantes aprobados con usuario, carrera y facultad cargados.
+    """
+    stmt = (
+        select(StudentStaff)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.staff_status == StaffStatus.APPROVED)
+    )
+    if degree_ids:
+        stmt = stmt.where(StudentStaff.staff_id_degree.in_(degree_ids))
     result = await session.execute(stmt)
     return list(result.scalars().all())
 

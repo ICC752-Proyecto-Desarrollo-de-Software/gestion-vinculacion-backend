@@ -12,12 +12,25 @@ Modela el flujo de postulación y selección según el modelo aprobado (v5 del P
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.application_call.models.application_call_model import CallStatus
 from app.modules.application_call.models.call_application_model import (
     ApplicationStatus,
 )
+
+
+class EligibleStaffResponse(BaseModel):
+    """Laborante elegible para una convocatoria creada por el coordinador."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id_staff: int
+    user_name: str
+    user_lastname: str
+    user_email: str
+    degree_name: str
+    faculty_name: str | None = None
 
 
 class ApplicationCallCreate(BaseModel):
@@ -41,20 +54,15 @@ class ApplicationCallCreate(BaseModel):
         ),
         examples=[[1, 3]],
     )
-
-
-class ApplicationCallResponse(BaseModel):
-    """Respuesta con los datos de una convocatoria y sus estadísticas."""
-
-    id_call: int
-    activity_id: str
-    call_status: CallStatus
-    call_created_at: datetime
-    degree_ids: list[int] = Field(
-        ...,
-        description="Carreras destinatarias; vacío si pueden postular todas.",
+    faculty_ids: list[int] | None = Field(
+        default=None,
+        description=(
+            "Facultades destinatarias de la convocatoria. El backend expande "
+            "las facultades a todas sus carreras y las guarda en "
+            "application_call_degrees."
+        ),
+        examples=[[1]],
     )
-    counts: CallCounts
 
 
 class CallCounts(BaseModel):
@@ -75,6 +83,27 @@ class CallCounts(BaseModel):
     en_espera: int = Field(
         0,
         description="Laborantes aceptados que quedaron en lista de espera tras confirmar la selección.",
+    )
+
+
+class ApplicationCallResponse(BaseModel):
+    """Respuesta con los datos de una convocatoria y sus estadísticas."""
+
+    id_call: int
+    activity_id: str
+    call_status: CallStatus
+    call_created_at: datetime
+    degree_ids: list[int] = Field(
+        ...,
+        description="Carreras destinatarias; vacío si pueden postular todas.",
+    )
+    counts: CallCounts
+    eligible_staff: list[EligibleStaffResponse] | None = Field(
+        default=None,
+        description=(
+            "Nómina de laborantes elegibles calculada al crear la convocatoria "
+            "(solo para fines de notificación)."
+        ),
     )
 
 

@@ -45,6 +45,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     CallApplicationResponse,
     CallCounts,
     ConfirmSelectionRequest,
+    EligibleStaffResponse,
 )
 from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
@@ -220,10 +221,10 @@ class ApplicationCallService:
             )
 
     async def _validate_activity_and_degrees(self, data: ApplicationCallCreate) -> None:
-        """Valida que la actividad exista y que todas las carreras indicadas existan.
+        """Valida que la actividad exista y que todas las carreras/facultades indicadas existan.
 
         Raises:
-            HTTPException: 404 si la actividad no existe; 400 si alguna carrera no existe.
+            HTTPException: 404 si la actividad no existe; 400 si alguna carrera o facultad no existe.
         """
         activity = await application_call_repository.get_activity_by_id(
             self.session, data.activity_id
@@ -233,7 +234,22 @@ class ApplicationCallService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"La actividad con id {data.activity_id} no existe en el sistema.",
             )
-        if data.degree_ids:
+        if getattr(data, "faculty_ids", None):
+            get_faculties_by_ids = getattr(
+                application_call_repository, "get_faculties_by_ids", None
+            )
+            if get_faculties_by_ids is not None:
+                found_faculties = await get_faculties_by_ids(
+                    self.session, data.faculty_ids
+                )
+                found_faculty_ids = {f.id_faculty for f in found_faculties}
+                missing = [f for f in data.faculty_ids if f not in found_faculty_ids]
+                if missing:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Las facultades con id {missing} no existen en el sistema.",
+                    )
+        if getattr(data, "degree_ids", None):
             found = await application_call_repository.get_degrees_by_ids(
                 self.session, data.degree_ids
             )
@@ -253,22 +269,47 @@ class ApplicationCallService:
         """Abre una convocatoria para una actividad con sus carreras destinatarias.
 
         Args:
-            data (ApplicationCallCreate): Actividad convocada y carreras opcionales.
+            data (ApplicationCallCreate): Actividad convocada, carreras y/o facultades opcionales.
 
         Returns:
-            ApplicationCallResponse: Convocatoria creada en estado 'abierta'.
+            ApplicationCallResponse: Convocatoria creada en estado 'abierta' con nómina elegible.
 
         Raises:
-            HTTPException: 404 si la actividad no existe; 400 si una carrera no existe.
+            HTTPException: 404 si la actividad no existe; 400 si una carrera o facultad no existe.
         """
         await self._validate_activity_and_degrees(data)
+
+        # Expandir facultades -> carreras y unificar con degree_ids
+        degree_ids_set: set[int] = set(data.degree_ids or [])
+        if getattr(data, "faculty_ids", None):
+            get_degrees_by_faculty_ids = getattr(
+                application_call_repository, "get_degrees_by_faculty_ids", None
+            )
+            if callable(get_degrees_by_faculty_ids):
+                try:
+                    maybe = get_degrees_by_faculty_ids(
+                        self.session, data.faculty_ids
+                    )
+                    if hasattr(maybe, "__await__"):
+                        degrees_from_faculties = await maybe
+                    else:
+                        degrees_from_faculties = maybe
+                    if degrees_from_faculties:
+                        for degree in degrees_from_faculties:
+                            degree_id = getattr(degree, "id_degree", degree)
+                            if degree_id is not None:
+                                degree_ids_set.add(degree_id)
+                except Exception:
+                    pass
+
+        final_degree_ids = sorted(degree_ids_set)
 
         try:
             call = await application_call_repository.create_call(
                 self.session, data.activity_id
             )
-            # set(): si la lista trae IDs duplicados, se crea una sola fila por carrera.
-            for degree_id in set(data.degree_ids or []):
+            # Solo crear filas si hay carreras destino; si vacío -> convocatoria abierta a todas
+            for degree_id in final_degree_ids:
                 await application_call_repository.create_call_degree(
                     self.session, call.id_call, degree_id
                 )
@@ -283,7 +324,47 @@ class ApplicationCallService:
 
         # Recarga con las carreras recién creadas para el DTO.
         call = await self._get_call_or_404(call.id_call)
-        return self._build_call_response(call)
+
+        # Calcular nómina de elegibles en memoria (sin guardar en BD)
+        eligible_staff_response: list[EligibleStaffResponse] = []
+        get_eligible = getattr(
+            application_call_repository, "get_eligible_staff_by_degree_ids", None
+        )
+        if callable(get_eligible):
+            try:
+                maybe_eligible = get_eligible(
+                    self.session, final_degree_ids if final_degree_ids else None
+                )
+                if hasattr(maybe_eligible, "__await__"):
+                    eligible_staff_list = await maybe_eligible
+                else:
+                    eligible_staff_list = maybe_eligible
+                if eligible_staff_list:
+                    seen_staff_ids: set[int] = set()
+                    for staff in eligible_staff_list:
+                        staff_id = getattr(staff, "id_staff", None)
+                        if staff_id is None or staff_id in seen_staff_ids:
+                            continue
+                        seen_staff_ids.add(staff_id)
+                        user = getattr(staff, "user", None)
+                        degree = getattr(staff, "degree", None)
+                        faculty = getattr(degree, "faculty", None) if degree else None
+                        eligible_staff_response.append(
+                            EligibleStaffResponse(
+                                id_staff=staff_id,
+                                user_name=getattr(user, "user_name", "") or "",
+                                user_lastname=getattr(user, "user_lastname", "") or "",
+                                user_email=getattr(user, "user_email", "") or "",
+                                degree_name=getattr(degree, "degree_name", "") or "",
+                                faculty_name=getattr(faculty, "faculty_name", None) if faculty else None,
+                            )
+                        )
+            except Exception:
+                eligible_staff_response = []
+
+        response = self._build_call_response(call)
+        response.eligible_staff = eligible_staff_response
+        return response
 
     async def list_calls(self) -> list[ApplicationCallResponse]:
         """Lista todas las convocatorias con sus conteos por estado.
