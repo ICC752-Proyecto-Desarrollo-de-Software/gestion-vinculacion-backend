@@ -83,3 +83,20 @@ Si eres Cris y vas a probar este avance en tu máquina:
      ```powershell
      py -m uv run pytest tests -v
      ```
+
+--------------------------------------------------------------------------------
+
+#### 4. Script: seed_laborante.py
+##### ¿Qué hace este script?
+Puebla la base de datos PostgreSQL local con los registros necesarios para un laborante de prueba (Rol `laborante`, Usuario, Facultad, Carrera y registro relacional en `student_staff`). Además, se conecta a tu proyecto de Firebase Auth para crear el usuario, generar un *Custom Token* y canjearlo automáticamente por un **ID Token REAL** de Firebase, listo para autenticar peticiones en Swagger UI (`http://localhost:8000/docs`).
+
+##### Requisitos previos
+* Tener la base de datos levantada y los roles precargados (`docker compose run --rm api python scripts/seed_roles.py`).
+* Tener tu archivo `firebase-adminsdk.json` colocado en la raíz del proyecto.
+* Contar con la **Web API Key** de tu proyecto personal en Firebase Console.
+
+##### Ejecución
+Desde la raíz del proyecto, ejecutar (reemplazando `TU_WEB_API_KEY` por tu clave):
+```bash
+docker compose run --rm -e FIREBASE_WEB_API_KEY="TU_WEB_API_KEY" -v "$(pwd)/firebase-adminsdk.json:/app/firebase-adminsdk.json" api python scripts/seed_laborante.py
+```
