@@ -139,9 +139,7 @@ async def list_available_calls(
     return [(call, application) for call, application in result.all()]
 
 
-async def create_call(
-    session: AsyncSession, activity_id: str
-) -> ApplicationCall:
+async def create_call(session: AsyncSession, activity_id: str) -> ApplicationCall:
     """Crea una convocatoria para una actividad (estado por defecto: abierta).
 
     Args:
@@ -346,9 +344,7 @@ async def get_staff_by_email(session: AsyncSession, email: str) -> StudentStaff 
     return result.scalars().first()
 
 
-async def get_staff_by_id(
-    session: AsyncSession, staff_id: int
-) -> StudentStaff | None:
+async def get_staff_by_id(session: AsyncSession, staff_id: int) -> StudentStaff | None:
     """Obtiene el perfil de laborante por su ID con datos de usuario y carrera."""
     stmt = (
         select(StudentStaff)

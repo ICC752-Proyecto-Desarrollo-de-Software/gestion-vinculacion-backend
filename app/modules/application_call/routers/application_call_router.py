@@ -99,7 +99,9 @@ async def list_available_calls(
     summary="Listar laborantes para asignación directa (Solo Coordinador)",
 )
 async def list_staff_for_assignment(
-    q: str | None = Query(default=None, description="Buscar por nombre, apellido o correo"),
+    q: str | None = Query(
+        default=None, description="Buscar por nombre, apellido o correo"
+    ),
     degree_id: int | None = Query(default=None, description="Filtrar por carrera"),
     faculty_id: int | None = Query(default=None, description="Filtrar por facultad"),
     db: AsyncSession = Depends(get_db),
@@ -107,7 +109,9 @@ async def list_staff_for_assignment(
 ) -> list[StaffForAssignmentResponse]:
     """Lista laborantes aprobados para asignación directa a una actividad."""
     service = ApplicationCallService(db)
-    return await service.list_staff_for_assignment(q=q, degree_id=degree_id, faculty_id=faculty_id)
+    return await service.list_staff_for_assignment(
+        q=q, degree_id=degree_id, faculty_id=faculty_id
+    )
 
 
 @router.post(
@@ -216,7 +220,7 @@ async def update_application_status(
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> CallApplicationResponse:
     """Cambia una postulación según the diagrama de transiciones de estados.
- 
+
     'aceptada' ↔ 'rechazada' solo with the convocatoria abierta; 'aceptada' →
     'seleccionada' o 'en_espera'; 'en_espera' → 'seleccionada'.
     """

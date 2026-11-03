@@ -271,4 +271,3 @@ def test_list_available_route_not_shadowed_by_call_id(client, student_user):
 
         assert response.status_code == 200
         MockService.return_value.get_call.assert_not_awaited()
-

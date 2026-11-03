@@ -288,9 +288,7 @@ class ApplicationCallService:
             )
             if callable(get_degrees_by_faculty_ids):
                 try:
-                    maybe = get_degrees_by_faculty_ids(
-                        self.session, data.faculty_ids
-                    )
+                    maybe = get_degrees_by_faculty_ids(self.session, data.faculty_ids)
                     if hasattr(maybe, "__await__"):
                         degrees_from_faculties = await maybe
                     else:
@@ -357,7 +355,9 @@ class ApplicationCallService:
                                 user_lastname=getattr(user, "user_lastname", "") or "",
                                 user_email=getattr(user, "user_email", "") or "",
                                 degree_name=getattr(degree, "degree_name", "") or "",
-                                faculty_name=getattr(faculty, "faculty_name", None) if faculty else None,
+                                faculty_name=getattr(faculty, "faculty_name", None)
+                                if faculty
+                                else None,
                             )
                         )
             except Exception as exc:  # noqa: BLE001  # Enriquecimiento opcional del DTO: si falla el cálculo, se devuelve la lista vacía

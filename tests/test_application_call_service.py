@@ -323,7 +323,7 @@ async def test_confirm_selection_partial_creates_staff_and_waitlist(
 def _fake_available_call(id_call, degree_ids=None):
     call = MagicMock(spec=ApplicationCall)
     call.id_call = id_call
-    call.call_id_activity = f'act-{id_call:03d}'
+    call.call_id_activity = f"act-{id_call:03d}"
     call.call_status = CallStatus.OPEN
     call.call_created_at = MagicMock()
     call.degrees = []
@@ -335,11 +335,15 @@ def _fake_available_call(id_call, degree_ids=None):
 
 
 @pytest.mark.anyio
-async def test_list_available_calls_returns_calls_for_staff_degree(service, firebase_user_student, fake_staff_approved):
+async def test_list_available_calls_returns_calls_for_staff_degree(
+    service, firebase_user_student, fake_staff_approved
+):
     with_restriction = _fake_available_call(1, [1])
     without_restriction = _fake_available_call(2, [])
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_available_calls = AsyncMock(
             return_value=[(with_restriction, None), (without_restriction, None)]
@@ -348,7 +352,7 @@ async def test_list_available_calls_returns_calls_for_staff_degree(service, fire
 
         assert len(result) == 2
         assert result[0].id_call == 1
-        assert result[0].activity_id == 'act-001'
+        assert result[0].activity_id == "act-001"
         assert result[0].degree_ids == [1]
         assert result[1].degree_ids == []
         assert result[1].my_status is None
@@ -356,7 +360,9 @@ async def test_list_available_calls_returns_calls_for_staff_degree(service, fire
 
 
 @pytest.mark.anyio
-async def test_list_available_calls_includes_my_status(service, firebase_user_student, fake_staff_approved):
+async def test_list_available_calls_includes_my_status(
+    service, firebase_user_student, fake_staff_approved
+):
     accepted = MagicMock(spec=CallApplication)
     accepted.application_status = ApplicationStatus.ACCEPTED
     rejected = MagicMock(spec=CallApplication)
@@ -368,7 +374,9 @@ async def test_list_available_calls_includes_my_status(service, firebase_user_st
         (_fake_available_call(3), None),
     ]
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_available_calls = AsyncMock(return_value=rows)
         result = await service.list_available_calls(firebase_user_student)
@@ -391,20 +399,24 @@ async def test_list_available_calls_query_excludes_cancelled_and_finished():
 
     assert rows == []
     stmt = session.execute.await_args.args[0]
-    sql = str(stmt.compile(compile_kwargs={'literal_binds': True}))
+    sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     assert "'abierta'" in sql
     assert "'cancelada'" in sql
     assert "'finalizada'" in sql
-    assert 'activity_start_datetime' in sql
-    assert 'application_call_degrees' in sql
+    assert "activity_start_datetime" in sql
+    assert "application_call_degrees" in sql
 
 
 @pytest.mark.anyio
-async def test_list_available_calls_forbidden_without_approved_profile(service, firebase_user_student):
+async def test_list_available_calls_forbidden_without_approved_profile(
+    service, firebase_user_student
+):
     pending = MagicMock(spec=StudentStaff)
     pending.staff_status = StaffStatus.PENDING
 
-    with patch('app.modules.application_call.services.application_call_service.application_call_repository') as mock_repo:
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_staff_by_email = AsyncMock(return_value=None)
         with pytest.raises(HTTPException) as exc:
             await service.list_available_calls(firebase_user_student)
@@ -416,4 +428,3 @@ async def test_list_available_calls_forbidden_without_approved_profile(service, 
         assert exc.value.status_code == 403
 
         mock_repo.list_available_calls.assert_not_called()
-
