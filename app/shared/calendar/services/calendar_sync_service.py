@@ -24,7 +24,6 @@ from app.shared.calendar.services.calendar_service import CalendarService
 
 
 async def resolve_coordinator_by_email(db: AsyncSession, email: str | None) -> int:
-
     """Obtiene el ID numérico de coordinador asociado a un correo o asigna el predeterminado.
 
     Busca en las tablas `users` y `coordinators` el registro que coincida con el correo provisto.
@@ -52,7 +51,11 @@ async def resolve_coordinator_by_email(db: AsyncSession, email: str | None) -> i
             return coord_id
 
     # Fallback al primer coordinador disponible del sistema
-    fallback_stmt = select(Coordinator.id_coordinator).order_by(Coordinator.id_coordinator.asc()).limit(1)
+    fallback_stmt = (
+        select(Coordinator.id_coordinator)
+        .order_by(Coordinator.id_coordinator.asc())
+        .limit(1)
+    )
     fallback_res = await db.execute(fallback_stmt)
     default_coord_id = fallback_res.scalar_one_or_none()
 
@@ -95,7 +98,9 @@ async def _handle_cancelled_event(
     activity = await activity_repo.get_by_id(event_id)
     if activity and activity.activity_status != ActivityStatus.CANCELLED:
         await activity_repo.update_status(activity, ActivityStatus.CANCELLED)
-        logger.info(f"Actividad {event_id} actualizada a 'cancelada' por notificación de Calendar.")
+        logger.info(
+            f"Actividad {event_id} actualizada a 'cancelada' por notificación de Calendar."
+        )
 
 
 async def _handle_existing_event_update(
@@ -121,13 +126,18 @@ async def _handle_existing_event_update(
         activity.activity_end_datetime = end_dt
         changed = True
 
-    if activity.activity_status == ActivityStatus.CANCELLED and raw_event.get("status") == "confirmed":
+    if (
+        activity.activity_status == ActivityStatus.CANCELLED
+        and raw_event.get("status") == "confirmed"
+    ):
         activity.activity_status = ActivityStatus.SCHEDULED
         changed = True
 
     if changed:
         await activity_repo.update(activity)
-        logger.info(f"Fechas/estado de actividad {activity.id_activity} sincronizadas desde Calendar.")
+        logger.info(
+            f"Fechas/estado de actividad {activity.id_activity} sincronizadas desde Calendar."
+        )
 
 
 async def _handle_new_external_event(
@@ -146,10 +156,9 @@ async def _handle_new_external_event(
     start_dt = parse_event_datetime(raw_event.get("start", {}))
     end_dt = parse_event_datetime(raw_event.get("end", {}))
 
-    creator_email = (
-        raw_event.get("creator", {}).get("email")
-        or raw_event.get("organizer", {}).get("email")
-    )
+    creator_email = raw_event.get("creator", {}).get("email") or raw_event.get(
+        "organizer", {}
+    ).get("email")
     coord_id = await resolve_coordinator_by_email(db, creator_email)
 
     new_activity = Activity(
@@ -162,7 +171,9 @@ async def _handle_new_external_event(
         activity_id_coordinator=coord_id,
     )
     await activity_repo.create(new_activity)
-    logger.info(f"Nueva actividad {event_id} registrada en PostgreSQL desde Google Calendar UI.")
+    logger.info(
+        f"Nueva actividad {event_id} registrada en PostgreSQL desde Google Calendar UI."
+    )
 
 
 async def reconcile_single_event(
@@ -217,8 +228,12 @@ class CalendarSyncService:
             str | None: Nuevo token de sincronización `nextSyncToken` para futuras llamadas.
         """
         try:
-            items, next_token = self.calendar_service.list_events_incremental(sync_token=sync_token)
-            logger.info(f"Reconciliando {len(items)} eventos modificados desde Google Calendar.")
+            items, next_token = self.calendar_service.list_events_incremental(
+                sync_token=sync_token
+            )
+            logger.info(
+                f"Reconciliando {len(items)} eventos modificados desde Google Calendar."
+            )
 
             for event in items:
                 await reconcile_single_event(self.db, self.activity_repo, event)

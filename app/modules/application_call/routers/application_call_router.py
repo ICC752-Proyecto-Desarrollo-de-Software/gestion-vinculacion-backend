@@ -158,7 +158,7 @@ async def create_application(
 
     La respuesta es 'aceptada' o 'rechazada'; mientras la convocatoria esté
     abierta, el laborante puede cambiarla. Requiere perfil aprobado y carrera
-    habilitada. 
+    habilitada.
     """
     service = ApplicationCallService(db)
     return await service.create_application(student, call_id, data)

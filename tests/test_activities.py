@@ -29,7 +29,6 @@ from app.shared.calendar.services.calendar_service import get_calendar_service
 
 
 @pytest.fixture
-
 def mock_coordinator_user():
     """Genera usuario simulado con rol de coordinador."""
     return FirebaseUserSchema(
@@ -57,10 +56,17 @@ def sample_activity_create_payload():
 
 def test_activity_schema_validation_success(sample_activity_create_payload):
     """Valida la creación correcta de esquemas Pydantic para actividades."""
-    assert sample_activity_create_payload.title == "Taller Vocacional Liceo Pablo Neruda"
-    assert sample_activity_create_payload.activity_type == ActivityType.VOCATIONAL_WORKSHOP
+    assert (
+        sample_activity_create_payload.title == "Taller Vocacional Liceo Pablo Neruda"
+    )
+    assert (
+        sample_activity_create_payload.activity_type == ActivityType.VOCATIONAL_WORKSHOP
+    )
     assert sample_activity_create_payload.activity_payment == 30000
-    assert sample_activity_create_payload.end_datetime > sample_activity_create_payload.start_datetime
+    assert (
+        sample_activity_create_payload.end_datetime
+        > sample_activity_create_payload.start_datetime
+    )
 
 
 def test_activity_schema_validation_invalid_dates():
@@ -148,7 +154,6 @@ def test_activity_service_create_activity_success(
         mock_calendar_service.create_event.assert_called_once()
 
     asyncio.run(_run())
-
 
 
 def test_activities_router_status():

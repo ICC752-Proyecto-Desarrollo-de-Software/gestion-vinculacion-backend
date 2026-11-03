@@ -21,8 +21,6 @@ from app.shared.calendar.services.calendar_sync_service import reconcile_single_
 
 
 def test_calendar_webhook_invalid_token():
-
-
     """Valida que peticiones con token de verificación incorrecto sean rechazadas con 401."""
     client = TestClient(app)
     headers = {
@@ -62,7 +60,6 @@ def test_calendar_webhook_exists_enqueues_background():
     ):
         response = client.post("/api/calendar/notifications", headers=headers)
 
-
     assert response.status_code == 200
     assert response.json()["status"] == "queued"
 
@@ -91,7 +88,9 @@ def test_reconcile_cancelled_event():
 
         with (
             patch.object(repo, "get_by_id", return_value=existing_activity),
-            patch.object(repo, "update_status", new_callable=AsyncMock) as mock_update_status,
+            patch.object(
+                repo, "update_status", new_callable=AsyncMock
+            ) as mock_update_status,
         ):
             await reconcile_single_event(mock_db, repo, raw_event)
             mock_update_status.assert_called_once_with(
@@ -135,4 +134,3 @@ def test_reconcile_new_external_event():
             assert created_obj.activity_id_coordinator == 1
 
     asyncio.run(_run())
-

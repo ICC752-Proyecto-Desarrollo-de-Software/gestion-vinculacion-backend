@@ -1,6 +1,6 @@
 """Pruebas unitarias para el planificador y ciclo de vida de Google Calendar Watch."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -14,7 +14,10 @@ async def test_scheduler_skips_when_no_webhook_url():
     scheduler = CalendarWatchScheduler()
     mock_service = MagicMock()
 
-    with patch("app.shared.calendar.services.calendar_watch_scheduler.settings.GOOGLE_CALENDAR_WEBHOOK_URL", None):
+    with patch(
+        "app.shared.calendar.services.calendar_watch_scheduler.settings.GOOGLE_CALENDAR_WEBHOOK_URL",
+        None,
+    ):
         await scheduler.start(mock_service)
         mock_service.watch_events.assert_not_called()
         assert scheduler._current_channel_id is None
@@ -50,25 +53,27 @@ async def test_scheduler_subscribes_and_stops_cleanly():
         assert scheduler._current_channel_id is None
 
 
-
 def test_calculate_sleep_duration_dynamic():
     """Valida el cálculo dinámico del tiempo de sueño descontando 24 horas a la expiración."""
     import time
+
     from app.shared.calendar.services.calendar_watch_scheduler import (
-        _calculate_sleep_duration,
         DEFAULT_RENEWAL_INTERVAL_SECONDS,
-        EXPIRATION_SAFETY_MARGIN_SECONDS,
         MINIMUM_WAIT_SECONDS,
+        _calculate_sleep_duration,
     )
 
     # 1. Fallback cuando es None o inválido
     assert _calculate_sleep_duration(None) == DEFAULT_RENEWAL_INTERVAL_SECONDS
-    assert _calculate_sleep_duration("invalid-timestamp") == DEFAULT_RENEWAL_INTERVAL_SECONDS
+    assert (
+        _calculate_sleep_duration("invalid-timestamp")
+        == DEFAULT_RENEWAL_INTERVAL_SECONDS
+    )
 
     # 2. Expiración a 4 días en el futuro (debe esperar 4 días - 1 día = 3 días)
     future_ms = str(int((time.time() + 4 * 24 * 3600) * 1000))
     duration = _calculate_sleep_duration(future_ms)
-    expected = (3 * 24 * 3600)
+    expected = 3 * 24 * 3600
     assert abs(duration - expected) < 5  # Tolerancia de 5 segundos
 
     # 3. Expiración muy cercana o pasada debe retornar mínimo seguro

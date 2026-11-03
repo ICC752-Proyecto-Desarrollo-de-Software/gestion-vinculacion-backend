@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Script simple para precargar un coordinador en PostgreSQL.
 
 Es idempotente y toma el correo desde el primer argumento o usa el por defecto.

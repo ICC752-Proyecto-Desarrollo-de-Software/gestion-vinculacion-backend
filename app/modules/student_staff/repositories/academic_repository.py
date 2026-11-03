@@ -28,9 +28,7 @@ async def get_all_faculties(session: AsyncSession) -> Sequence[Faculty]:
     return result.scalars().all()
 
 
-async def get_faculty_by_id(
-    session: AsyncSession, faculty_id: int
-) -> Faculty | None:
+async def get_faculty_by_id(session: AsyncSession, faculty_id: int) -> Faculty | None:
     """Busca una facultad por su identificador único.
 
     Args:

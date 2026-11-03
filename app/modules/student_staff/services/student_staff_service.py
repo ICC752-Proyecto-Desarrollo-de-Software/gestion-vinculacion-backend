@@ -267,3 +267,19 @@ class StaffService:
         await self.session.commit()
 
         return self._build_profile_response(updated_staff)
+
+    async def get_all_staff(
+        self, statuses: list[StaffStatus] | None = None
+    ) -> list[StaffProfileResponse]:
+        """Obtiene la lista de todos los laborantes con filtrado opcional por estados.
+
+        Args:
+            statuses (list[StaffStatus] | None): Filtro opcional por uno o varios estados.
+
+        Returns:
+            list[StaffProfileResponse]: DTOs de perfil con datos de usuario y carrera.
+        """
+        staff_list = await student_staff_repository.get_all_staff(
+            self.session, statuses=statuses
+        )
+        return [self._build_profile_response(staff) for staff in staff_list]

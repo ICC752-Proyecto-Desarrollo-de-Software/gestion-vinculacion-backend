@@ -155,4 +155,3 @@ class CalendarStopWatchRequest(BaseModel):
         ...,
         description="Resource ID devuelto al registrar el canal.",
     )
-

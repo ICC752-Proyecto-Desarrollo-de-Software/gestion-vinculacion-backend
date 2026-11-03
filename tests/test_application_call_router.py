@@ -52,7 +52,9 @@ def coordinator_user():
     )
 
 
-def _call_response(call_status: CallStatus = CallStatus.OPEN) -> ApplicationCallResponse:
+def _call_response(
+    call_status: CallStatus = CallStatus.OPEN,
+) -> ApplicationCallResponse:
     """Construye un DTO de convocatoria válido para las respuestas simuladas."""
     return ApplicationCallResponse(
         id_call=1,
@@ -148,9 +150,7 @@ def test_list_calls_success(client, coordinator_user):
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
     ) as MockService:
-        MockService.return_value.list_calls = AsyncMock(
-            return_value=[_call_response()]
-        )
+        MockService.return_value.list_calls = AsyncMock(return_value=[_call_response()])
 
         response = client.get("/api/application-call/")
 

@@ -75,9 +75,7 @@ class ApplicationCallService:
         Returns:
             ApplicationCallResponse: DTO listo para la respuesta.
         """
-        degree_ids = [
-            cd.call_degree_id_degree for cd in call.degrees
-        ]
+        degree_ids = [cd.call_degree_id_degree for cd in call.degrees]
         return ApplicationCallResponse(
             id_call=call.id_call,
             activity_id=call.call_id_activity,
@@ -140,9 +138,7 @@ class ApplicationCallService:
 
     async def _get_call_or_404(self, call_id: int) -> ApplicationCall:
         """Obtiene una convocatoria por su ID o lanza 404 si no existe."""
-        call = await application_call_repository.get_call_by_id(
-            self.session, call_id
-        )
+        call = await application_call_repository.get_call_by_id(self.session, call_id)
         if not call:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -162,7 +158,9 @@ class ApplicationCallService:
             )
         return application
 
-    async def _resolve_staff_or_403(self, firebase_user: FirebaseUserSchema) -> StudentStaff:
+    async def _resolve_staff_or_403(
+        self, firebase_user: FirebaseUserSchema
+    ) -> StudentStaff:
         """Resuelve el perfil de laborante del usuario autenticado por su email.
 
         Args:
@@ -464,8 +462,10 @@ class ApplicationCallService:
 
         new_status = ApplicationStatus(data.status)
         try:
-            existing = await application_call_repository.get_application_by_call_and_staff(
-                self.session, call_id, staff.id_staff
+            existing = (
+                await application_call_repository.get_application_by_call_and_staff(
+                    self.session, call_id, staff.id_staff
+                )
             )
             if existing:
                 if existing.application_status not in (
@@ -693,7 +693,9 @@ class ApplicationCallService:
             )
             if new_status == ApplicationStatus.SELECTED:
                 await application_call_repository.create_activity_staff(
-                    self.session, call.call_id_activity, application.application_id_staff
+                    self.session,
+                    call.call_id_activity,
+                    application.application_id_staff,
                 )
             await self.session.commit()
         except IntegrityError:

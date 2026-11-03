@@ -74,9 +74,7 @@ class AcademicService:
         Raises:
             HTTPException: 404 NOT FOUND si la facultad no existe.
         """
-        faculty = await academic_repository.get_faculty_by_id(
-            self.session, faculty_id
-        )
+        faculty = await academic_repository.get_faculty_by_id(self.session, faculty_id)
         if not faculty:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -97,9 +95,7 @@ class AcademicService:
         faculties = await academic_repository.get_all_faculties(self.session)
         return [self._build_faculty_response(f) for f in faculties]
 
-    async def list_degrees(
-        self, faculty_id: int | None = None
-    ) -> list[DegreeResponse]:
+    async def list_degrees(self, faculty_id: int | None = None) -> list[DegreeResponse]:
         """Obtiene las carreras, opcionalmente filtradas por facultad.
 
         Args:

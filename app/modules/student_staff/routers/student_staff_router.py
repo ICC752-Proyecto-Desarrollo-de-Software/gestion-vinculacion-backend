@@ -1,11 +1,12 @@
 """Router de endpoints REST para el módulo student_staff."""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.guards.auth_guard import auth_guard, coordinator_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
+from app.modules.student_staff.models.student_staff_model import StaffStatus
 from app.modules.student_staff.schemas.student_staff_schema import (
     StaffProfileCreate,
     StaffProfileResponse,
@@ -27,6 +28,29 @@ router = APIRouter(
 async def staff_module_status() -> dict[str, str]:
     """Comprueba que el router del módulo de laborantes está operativo."""
     return {"status": "ok", "message": "El módulo student_staff está operativo."}
+
+
+@router.get(
+    "/",
+    response_model=list[StaffProfileResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Listar todos los laborantes (Solo Coordinador)",
+)
+async def get_all_staff(
+    status_filter: list[StaffStatus] | None = Query(
+        default=None,
+        alias="status",
+        description="Filtro opcional por estado del laborante (ej: ?status=pendiente o ?status=pendiente&status=aprobado)",
+    ),
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    db: AsyncSession = Depends(get_db),
+) -> list[StaffProfileResponse]:
+    """Obtiene la lista de todos los laborantes registrados en el sistema.
+
+    Permite filtrar opcionalmente por uno o múltiples estados ('pendiente', 'aprobado', 'rechazado').
+    """
+    service = StaffService(db)
+    return await service.get_all_staff(statuses=status_filter)
 
 
 @router.get(
