@@ -21,6 +21,7 @@ El commit/rollback lo controla este servicio: `get_db` no hace commit automátic
 """
 
 from fastapi import HTTPException, status
+from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,7 +46,9 @@ from app.modules.application_call.schemas.application_call_schema import (
     CallApplicationResponse,
     CallCounts,
     ConfirmSelectionRequest,
+    DirectAssignmentRequest,
     EligibleStaffResponse,
+    StaffForAssignmentResponse,
 )
 from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
@@ -299,8 +302,8 @@ class ApplicationCallService:
                             degree_id = getattr(degree, "id_degree", degree)
                             if degree_id is not None:
                                 degree_ids_set.add(degree_id)
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001  # Fallback opcional: si falla la expansión de faculty_ids a carreras, se usan únicamente degree_ids
+                    logger.debug("No se pudo expandir faculty_ids a carreras: {}", exc)
 
         final_degree_ids = sorted(degree_ids_set)
 
@@ -359,7 +362,8 @@ class ApplicationCallService:
                                 faculty_name=getattr(faculty, "faculty_name", None) if faculty else None,
                             )
                         )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001  # Enriquecimiento opcional del DTO: si falla el cálculo, se devuelve la lista vacía
+                logger.debug("No se pudo calcular la nómina de elegibles: {}", exc)
                 eligible_staff_response = []
 
         response = self._build_call_response(call)
@@ -701,3 +705,72 @@ class ApplicationCallService:
 
         updated = await self._get_application_or_404(application_id)
         return self._build_application_response(updated)
+
+    async def list_staff_for_assignment(
+        self,
+        q: str | None = None,
+        degree_id: int | None = None,
+        faculty_id: int | None = None,
+    ) -> list[StaffForAssignmentResponse]:
+        """Lista laborantes aprobados para asignación directa a una actividad."""
+        staff_list = await application_call_repository.search_staff_for_assignment(
+            self.session, q=q, degree_id=degree_id, faculty_id=faculty_id
+        )
+        responses: list[StaffForAssignmentResponse] = []
+        for staff in staff_list:
+            user = staff.user if staff else None
+            degree = staff.degree if staff else None
+            faculty = degree.faculty if degree else None
+            responses.append(
+                StaffForAssignmentResponse(
+                    id_staff=staff.id_staff,
+                    user_name=getattr(user, "user_name", "") or "",
+                    user_lastname=getattr(user, "user_lastname", "") or "",
+                    user_email=getattr(user, "user_email", "") or "",
+                    degree_name=getattr(degree, "degree_name", None),
+                    faculty_name=getattr(faculty, "faculty_name", None),
+                    staff_status=staff.staff_status.value,
+                )
+            )
+        return responses
+
+    async def assign_staff_directly(
+        self, activity_id: str, data: DirectAssignmentRequest
+    ):
+        """Asigna un laborante directamente a una actividad (sin convocatoria)."""
+        activity = await application_call_repository.get_activity_by_id(
+            self.session, activity_id
+        )
+        if not activity:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La actividad con id {activity_id} no existe en el sistema.",
+            )
+
+        staff = await application_call_repository.get_staff_by_id(
+            self.session, data.staff_id
+        )
+        if not staff:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No se encontró el laborante con id {data.staff_id}.",
+            )
+        if staff.staff_status != StaffStatus.APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="El perfil del laborante no está aprobado.",
+            )
+
+        try:
+            participation = await application_call_repository.create_activity_staff(
+                self.session, activity_id, staff.id_staff
+            )
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El laborante ya está asignado a esta actividad.",
+            )
+
+        return participation

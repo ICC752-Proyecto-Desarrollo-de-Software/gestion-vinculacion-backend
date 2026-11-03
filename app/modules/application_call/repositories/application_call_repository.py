@@ -352,6 +352,58 @@ async def get_staff_by_email(
     return result.scalars().first()
 
 
+async def get_staff_by_id(
+    session: AsyncSession, staff_id: int
+) -> StudentStaff | None:
+    """Obtiene el perfil de laborante por su ID con datos de usuario y carrera."""
+    stmt = (
+        select(StudentStaff)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.id_staff == staff_id)
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def search_staff_for_assignment(
+    session: AsyncSession,
+    q: str | None = None,
+    degree_id: int | None = None,
+    faculty_id: int | None = None,
+) -> list[StudentStaff]:
+    """Lista laborantes aprobados para asignación directa con filtros opcionales."""
+    stmt = (
+        select(StudentStaff)
+        .join(StudentStaff.user)
+        .join(StudentStaff.degree)
+        .outerjoin(Degree.faculty)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.staff_status == StaffStatus.APPROVED)
+    )
+    if q:
+        q_like = f"%{q}%"
+        stmt = stmt.where(
+            or_(
+                User.user_name.ilike(q_like),
+                User.user_lastname.ilike(q_like),
+                User.user_email.ilike(q_like),
+            )
+        )
+    if degree_id is not None:
+        stmt = stmt.where(StudentStaff.staff_id_degree == degree_id)
+    if faculty_id is not None:
+        stmt = stmt.where(Degree.degree_id_faculty == faculty_id)
+    stmt = stmt.order_by(User.user_name.asc(), User.user_lastname.asc())
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 # --------------------------------------------------------------------------
 # Postulaciones
 # --------------------------------------------------------------------------

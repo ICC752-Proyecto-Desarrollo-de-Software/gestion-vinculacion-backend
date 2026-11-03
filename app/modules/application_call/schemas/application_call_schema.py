@@ -189,3 +189,26 @@ class AvailableCallResponse(BaseModel):
         ),
         examples=["aceptada"],
     )
+
+
+class StaffForAssignmentResponse(BaseModel):
+    """Laborante aprobado disponible para asignación directa a una actividad."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id_staff: int
+    user_name: str
+    user_lastname: str
+    user_email: str
+    degree_name: str | None = None
+    faculty_name: str | None = None
+    staff_status: str
+
+
+class DirectAssignmentRequest(BaseModel):
+    """Solicitud para asignar un laborante directamente a una actividad."""
+
+    staff_id: int = Field(
+        ...,
+        description="Identificador del laborante a asignar directamente.",
+    )
