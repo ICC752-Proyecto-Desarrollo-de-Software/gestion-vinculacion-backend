@@ -20,6 +20,7 @@ from app.modules.application_call.models.call_application_model import (
 )
 from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallResponse,
+    AvailableCallResponse,
     CallApplicationResponse,
     CallCounts,
 )
@@ -76,6 +77,18 @@ def _application_response() -> CallApplicationResponse:
         staff_name="Estudiante",
         staff_email="laborante@ufromail.cl",
         degree_name="Ingeniería Civil Informática",
+    )
+
+
+def _available_call_response() -> AvailableCallResponse:
+    """Construye un DTO de convocatoria disponible para las respuestas simuladas."""
+    return AvailableCallResponse(
+        id_call=1,
+        activity_id="act-001",
+        call_status=CallStatus.OPEN,
+        call_created_at=datetime.now(UTC),
+        degree_ids=[1],
+        my_status=None,
     )
 
 
@@ -213,3 +226,48 @@ def test_update_application_status_success(client, coordinator_user):
         assert response.status_code == 200
         assert response.json()["id_application"] == 100
         MockService.return_value.update_application_status.assert_awaited_once()
+
+
+def test_list_available_calls_success(client, student_user):
+    """GET /available con laborante debe devolver sus convocatorias disponibles."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.list_available_calls = AsyncMock(
+            return_value=[_available_call_response()]
+        )
+
+        response = client.get("/api/application-call/available")
+
+        assert response.status_code == 200
+        assert len(response.json()) == 1
+        assert response.json()[0]["id_call"] == 1
+        assert response.json()[0]["degree_ids"] == [1]
+        MockService.return_value.list_available_calls.assert_awaited_once()
+
+
+def test_list_available_calls_requires_auth(client):
+    """GET /available sin token debe ser rechazado por el esquema Bearer."""
+    response = client.get("/api/application-call/available")
+
+    assert response.status_code == 401
+
+
+def test_list_available_route_not_shadowed_by_call_id(client, student_user):
+    """GET /available debe resolverse antes de /{call_id} y no delegar en get_call."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.list_available_calls = AsyncMock(return_value=[])
+        MockService.return_value.get_call = AsyncMock()
+
+        response = client.get("/api/application-call/available")
+
+        assert response.status_code == 200
+        MockService.return_value.get_call.assert_not_awaited()

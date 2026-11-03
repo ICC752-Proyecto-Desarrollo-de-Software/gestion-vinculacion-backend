@@ -5,7 +5,7 @@ convocatorias (abrir convocatoria, postular, listar y gestionar
 postulaciones, confirmar selección).
 """
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
@@ -15,9 +15,12 @@ from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
     ApplicationCallResponse,
     ApplicationStatusUpdate,
+    AvailableCallResponse,
     CallApplicationCreate,
     CallApplicationResponse,
     ConfirmSelectionRequest,
+    DirectAssignmentRequest,
+    StaffForAssignmentResponse,
 )
 from app.modules.application_call.services.application_call_service import (
     ApplicationCallService,
@@ -72,6 +75,59 @@ async def list_application_calls(
     """Retorna todas las convocatorias con sus conteos de postulaciones."""
     service = ApplicationCallService(db)
     return await service.list_calls()
+
+
+@router.get(
+    "/available",
+    response_model=list[AvailableCallResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Listar convocatorias disponibles para el laborante (Solo Laborante)",
+)
+async def list_available_calls(
+    db: AsyncSession = Depends(get_db),
+    student: FirebaseUserSchema = Depends(student_staff_guard),
+) -> list[AvailableCallResponse]:
+    """Retorna las convocatorias abiertas visibles para el laborante autenticado."""
+    service = ApplicationCallService(db)
+    return await service.list_available_calls(student)
+
+
+@router.get(
+    "/staff",
+    response_model=list[StaffForAssignmentResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Listar laborantes para asignación directa (Solo Coordinador)",
+)
+async def list_staff_for_assignment(
+    q: str | None = Query(
+        default=None, description="Buscar por nombre, apellido o correo"
+    ),
+    degree_id: int | None = Query(default=None, description="Filtrar por carrera"),
+    faculty_id: int | None = Query(default=None, description="Filtrar por facultad"),
+    db: AsyncSession = Depends(get_db),
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+) -> list[StaffForAssignmentResponse]:
+    """Lista laborantes aprobados para asignación directa a una actividad."""
+    service = ApplicationCallService(db)
+    return await service.list_staff_for_assignment(
+        q=q, degree_id=degree_id, faculty_id=faculty_id
+    )
+
+
+@router.post(
+    "/activities/{activity_id}/staff",
+    status_code=status.HTTP_201_CREATED,
+    summary="Asignar un laborante directamente a una actividad (Solo Coordinador)",
+)
+async def assign_staff_directly(
+    activity_id: str = Path(..., description="Identificador de la actividad"),
+    data: DirectAssignmentRequest = ...,
+    db: AsyncSession = Depends(get_db),
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+):
+    """Asigna un laborante directamente a la actividad sin pasar por convocatoria."""
+    service = ApplicationCallService(db)
+    return await service.assign_staff_directly(activity_id, data)
 
 
 @router.get(
@@ -144,7 +200,7 @@ async def confirm_selection(
 
     Los elegidos pasan a 'seleccionada' (y se registran en activity_staff),
     el resto de las aceptadas a 'en_espera'. Una selección vacía es válida
-    y cierra la convocatoria sin seleccionados. Correos: fuera de alcance.
+    y cierra la convocatoria sin seleccionados..
     """
     service = ApplicationCallService(db)
     return await service.confirm_selection(call_id, data)
@@ -163,9 +219,9 @@ async def update_application_status(
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> CallApplicationResponse:
-    """Cambia una postulación según el diagrama de transiciones de estados.
+    """Cambia una postulación según the diagrama de transiciones de estados.
 
-    'aceptada' ↔ 'rechazada' solo con la convocatoria abierta; 'aceptada' →
+    'aceptada' ↔ 'rechazada' solo with the convocatoria abierta; 'aceptada' →
     'seleccionada' o 'en_espera'; 'en_espera' → 'seleccionada'.
     """
     service = ApplicationCallService(db)
