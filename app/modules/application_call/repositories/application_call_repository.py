@@ -9,6 +9,7 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.auth.models.coordinator_model import Coordinator
 from app.auth.models.user_model import User
 from app.modules.activities.models.activity_model import Activity, ActivityStatus
 from app.modules.application_call.models.activity_staff_model import ActivityStaff
@@ -222,6 +223,8 @@ async def get_activity_by_id(
 ) -> Activity | None:
     """Obtiene una actividad por su ID (String(1024), id de Google Calendar).
 
+    Carga el coordinador con su usuario para armar los correos de notificación.
+
     Args:
         session (AsyncSession): Sesión asíncrona de base de datos.
         activity_id (str): Identificador de la actividad.
@@ -229,7 +232,11 @@ async def get_activity_by_id(
     Returns:
         Activity | None: Actividad encontrada o None si no existe.
     """
-    stmt = select(Activity).where(Activity.id_activity == activity_id)
+    stmt = (
+        select(Activity)
+        .options(selectinload(Activity.coordinator).selectinload(Coordinator.user))
+        .where(Activity.id_activity == activity_id)
+    )
     result = await session.execute(stmt)
     return result.scalars().first()
 

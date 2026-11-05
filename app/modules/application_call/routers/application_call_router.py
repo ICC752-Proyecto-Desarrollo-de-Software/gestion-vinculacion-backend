@@ -25,6 +25,14 @@ from app.modules.application_call.schemas.application_call_schema import (
 from app.modules.application_call.services.application_call_service import (
     ApplicationCallService,
 )
+from app.shared.calendar.services.calendar_service import (
+    CalendarService,
+    get_calendar_service,
+)
+from app.shared.notifications.services.notification_service import (
+    NotificationService,
+    get_notification_service,
+)
 
 router = APIRouter(
     prefix="/application-call",
@@ -52,13 +60,15 @@ async def create_application_call(
     data: ApplicationCallCreate,
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> ApplicationCallResponse:
     """Abre una convocatoria asociada a una actividad.
 
     `degree_ids` define las carreras habilitadas; si viene vacío o nulo, la
     convocatoria aplica a todas las carreras.
     """
-    service = ApplicationCallService(db)
+    service = ApplicationCallService(db, calendar_service, notification_service)
     return await service.create_call(data)
 
 

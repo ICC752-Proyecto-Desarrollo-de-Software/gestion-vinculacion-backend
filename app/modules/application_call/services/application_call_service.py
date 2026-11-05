@@ -14,11 +14,12 @@ siguiendo el flujo aprobado (docs/flujo-convocatorias.html):
 
 Fuera de alcance de esta tarea (ver documentación del flujo):
 - RN-01: choque de horario con class_blocks (se validará en el servicio de visibilidad).
-- Envío de correos de aviso al abrir la convocatoria.
 - Cupos por convocatoria (RN-02/RF-12): fuera del modelo aprobado.
 
 El commit/rollback lo controla este servicio: `get_db` no hace commit automático.
 """
+
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 from loguru import logger
@@ -26,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.modules.activities.models.activity_model import Activity, ActivityStatus
 from app.modules.application_call.models.application_call_model import (
     ApplicationCall,
     CallStatus,
@@ -54,13 +56,95 @@ from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
     StudentStaff,
 )
+from app.shared.calendar.services.calendar_service import CalendarService
+from app.shared.notifications.schemas.notification_schema import (
+    ActivityInfo,
+    CallOpenedPayload,
+    RecipientInfo,
+)
+from app.shared.notifications.services.notification_service import (
+    NotificationService,
+)
+
+
+def _recipient_from_staff(staff: StudentStaff) -> RecipientInfo | None:
+    """Convierte un laborante en destinatario de correo.
+
+    Returns:
+        RecipientInfo | None: None si el laborante no tiene usuario o correo.
+    """
+    user = staff.user
+    if user is None or not user.user_email:
+        return None
+    name = f"{user.user_name} {user.user_lastname}".strip()
+    return RecipientInfo(name=name, email=user.user_email)
+
+
+def _is_activity_scheduled(activity: Activity) -> bool:
+    """Indica si la actividad sigue programada y no ha terminado.
+
+    Replica la regla de `_compute_effective_status` del servicio de actividades,
+    porque `application_call` no importa ese servicio.
+    """
+    return (
+        activity.activity_status == ActivityStatus.SCHEDULED
+        and datetime.now(UTC) < activity.activity_end_datetime
+    )
 
 
 class ApplicationCallService:
     """Servicio de negocio para la gestión de convocatorias y postulaciones."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        calendar_service: CalendarService | None = None,
+        notification_service: NotificationService | None = None,
+    ) -> None:
         self.session = session
+        self.calendar_service = calendar_service
+        self.notification_service = notification_service
+
+    def _build_activity_info(self, activity: Activity) -> ActivityInfo:
+        """Arma los datos planos de la actividad para los correos.
+
+        Lee título, descripción y lugar desde Google Calendar; si falla o no hay
+        servicio de Calendar, usa un título genérico y deja el resto vacío.
+        """
+        title = f"Actividad ({activity.activity_type.value})"
+        description = ""
+        location = ""
+        if self.calendar_service is not None:
+            try:
+                event = self.calendar_service.get_event(activity.id_activity)
+                title = event.summary or title
+                description = event.description or ""
+                location = event.location or ""
+            except Exception as exc:  # noqa: BLE001  # Cualquier fallo de Calendar (DNS, token) usa el respaldo; el correo se envía igual
+                logger.warning(
+                    "No se pudo leer Calendar para notificar la actividad {}: {}",
+                    activity.id_activity,
+                    exc,
+                )
+        coordinator_user = activity.coordinator.user if activity.coordinator else None
+        coordinator_name = None
+        coordinator_email = None
+        if coordinator_user is not None:
+            coordinator_name = (
+                f"{coordinator_user.user_name} {coordinator_user.user_lastname}".strip()
+            )
+            coordinator_email = coordinator_user.user_email
+        return ActivityInfo(
+            title=title,
+            description=description,
+            location=location,
+            activity_type=activity.activity_type.value,
+            start_datetime=activity.activity_start_datetime,
+            end_datetime=activity.activity_end_datetime,
+            payment=activity.activity_payment,
+            coordinator_name=coordinator_name,
+            coordinator_email=coordinator_email,
+        )
 
     # --------------------------------------------------------------------------
     # Métodos privados de mapeo (DTO builders)
@@ -221,8 +305,13 @@ class ApplicationCallService:
                 detail="La carrera del laborante no está incluida en la población convocada.",
             )
 
-    async def _validate_activity_and_degrees(self, data: ApplicationCallCreate) -> None:
+    async def _validate_activity_and_degrees(
+        self, data: ApplicationCallCreate
+    ) -> Activity:
         """Valida que la actividad exista y que todas las carreras/facultades indicadas existan.
+
+        Returns:
+            Activity: La actividad convocada.
 
         Raises:
             HTTPException: 404 si la actividad no existe; 400 si alguna carrera o facultad no existe.
@@ -261,6 +350,7 @@ class ApplicationCallService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Las carreras con id {missing} no existen en el sistema.",
                 )
+        return activity
 
     # --------------------------------------------------------------------------
     # Métodos públicos (Orquestadores de caso de uso)
@@ -278,7 +368,7 @@ class ApplicationCallService:
         Raises:
             HTTPException: 404 si la actividad no existe; 400 si una carrera o facultad no existe.
         """
-        await self._validate_activity_and_degrees(data)
+        activity = await self._validate_activity_and_degrees(data)
 
         # Expandir facultades -> carreras y unificar con degree_ids
         degree_ids_set: set[int] = set(data.degree_ids or [])
@@ -366,6 +456,39 @@ class ApplicationCallService:
 
         response = self._build_call_response(call)
         response.eligible_staff = eligible_staff_response
+
+        if self.notification_service is not None:
+            try:
+                staff_list = (
+                    await application_call_repository.get_eligible_staff_by_degree_ids(
+                        self.session, final_degree_ids or None
+                    )
+                )
+                recipients = [
+                    recipient
+                    for staff in staff_list
+                    if (recipient := _recipient_from_staff(staff)) is not None
+                ]
+                names_by_id = {
+                    link.call_degree_id_degree: link.degree.degree_name
+                    for link in call.degrees
+                }
+                degree_names = [
+                    names_by_id[degree_id]
+                    for degree_id in final_degree_ids
+                    if degree_id in names_by_id
+                ]
+                payload = CallOpenedPayload(
+                    activity=self._build_activity_info(activity),
+                    degree_names=degree_names,
+                )
+                self.notification_service.notify_call_opened(recipients, payload)
+            except Exception:  # noqa: BLE001  # Un fallo de notificación nunca debe romper la creación de la convocatoria
+                logger.exception(
+                    "No se pudo notificar la apertura de la convocatoria {}",
+                    call.id_call,
+                )
+
         return response
 
     async def list_calls(self) -> list[ApplicationCallResponse]:
