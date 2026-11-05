@@ -5,6 +5,7 @@ y Google Calendar API (títulos, descripciones, ubicaciones y eventos de calenda
 Diseñado modularmente con funciones privadas de propósito único y documentación detallada.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from fastapi import HTTPException, status
@@ -33,6 +34,16 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventUpdate,
 )
 from app.shared.calendar.services.calendar_service import CalendarService
+from app.shared.notifications.schemas.notification_schema import (
+    ActivityInfo,
+    ActivityRescheduledPayload,
+    RecipientInfo,
+)
+from app.shared.notifications.services.notification_service import NotificationService
+
+# Contrato que define `activities` para obtener los laborantes de una actividad;
+# lo implementa `application_call` y se inyecta desde la capa de ensamblaje.
+ActivityRecipientsProvider = Callable[[str], Awaitable[list[RecipientInfo]]]
 
 
 async def _resolve_coordinator_id(db: AsyncSession, user: FirebaseUserSchema) -> int:
@@ -199,19 +210,70 @@ def _build_activity_response(
     )
 
 
+def _build_activity_info(response: ActivityResponse) -> ActivityInfo:
+    """Convierte la respuesta unificada en la ficha plana que usan los correos.
+
+    Args:
+        response (ActivityResponse): Actividad ya combinada con Google Calendar.
+
+    Returns:
+        ActivityInfo: Datos de la actividad para las notificaciones.
+    """
+    return ActivityInfo(
+        title=response.title,
+        description=response.description,
+        location=response.location,
+        activity_type=response.activity_type.value,
+        start_datetime=response.start_datetime,
+        end_datetime=response.end_datetime,
+        payment=response.activity_payment,
+        coordinator_name=response.coordinator_name,
+        coordinator_email=response.coordinator_email,
+    )
+
+
 class ActivityService:
     """Servicio para orquestar la gestión híbrida de actividades de vinculación."""
 
-    def __init__(self, db: AsyncSession, calendar_service: CalendarService) -> None:
+    def __init__(
+        self,
+        db: AsyncSession,
+        calendar_service: CalendarService,
+        notification_service: NotificationService | None = None,
+        recipients_provider: ActivityRecipientsProvider | None = None,
+    ) -> None:
         """Inicializa el servicio con sesión de base de datos y cliente de calendario.
 
         Args:
             db (AsyncSession): Sesión asíncrona de base de datos.
             calendar_service (CalendarService): Cliente adaptador de Google Calendar.
+            notification_service (NotificationService | None): Servicio de correos.
+            recipients_provider (ActivityRecipientsProvider | None): Función que
+                entrega los laborantes de una actividad.
         """
         self.db = db
         self.calendar_service = calendar_service
         self.repository = ActivityRepository(db)
+        self.notification_service = notification_service
+        self.recipients_provider = recipients_provider
+
+    async def _get_recipients_safely(self, activity_id: str) -> list[RecipientInfo]:
+        """Obtiene los destinatarios de una actividad sin propagar errores.
+
+        Args:
+            activity_id (str): Identificador de la actividad.
+
+        Returns:
+            list[RecipientInfo]: Destinatarios, o lista vacía si no hay proveedor
+                o si este falla.
+        """
+        if self.recipients_provider is None:
+            return []
+        try:
+            return await self.recipients_provider(activity_id)
+        except Exception as exc:  # noqa: BLE001  # Un fallo del proveedor nunca debe romper la actualización
+            logger.error(f"No se pudieron obtener los destinatarios: {exc}")
+            return []
 
     async def create_activity(
         self,
@@ -406,7 +468,9 @@ class ActivityService:
                     detail=f"Error al actualizar la actividad en Google Calendar: {exc}",
                 ) from exc
 
-        # 2. Actualizar en PostgreSQL
+        # 2. Actualizar en PostgreSQL (se guarda el horario previo, que luego se pierde)
+        previous_start = activity.activity_start_datetime
+        previous_end = activity.activity_end_datetime
         _apply_updates_to_orm(activity, data)
         updated_activity = await self.repository.update(activity)
 
@@ -417,7 +481,31 @@ class ActivityService:
             except RuntimeError, ValueError, OSError:
                 pass
 
-        return _build_activity_response(updated_activity, updated_calendar_event)
+        response = _build_activity_response(updated_activity, updated_calendar_event)
+
+        if (
+            self.notification_service is not None
+            and response.activity_status == ActivityStatus.SCHEDULED
+            and (
+                updated_activity.activity_start_datetime,
+                updated_activity.activity_end_datetime,
+            )
+            != (previous_start, previous_end)
+        ):
+            try:
+                recipients = await self._get_recipients_safely(activity_id)
+                self.notification_service.notify_activity_rescheduled(
+                    recipients,
+                    ActivityRescheduledPayload(
+                        activity=_build_activity_info(response),
+                        previous_start=previous_start,
+                        previous_end=previous_end,
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001  # Un fallo de notificación nunca debe romper la actualización
+                logger.error(f"No se pudo notificar el cambio de horario: {exc}")
+
+        return response
 
     async def cancel_activity(self, activity_id: str) -> dict[str, str]:
         """Aplica la cancelación lógica en PostgreSQL y elimina el evento en Google Calendar.
