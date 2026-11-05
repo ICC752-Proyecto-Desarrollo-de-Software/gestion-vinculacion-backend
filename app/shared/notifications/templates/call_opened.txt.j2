@@ -1,0 +1,11 @@
+Hola {{ recipient.name }},
+
+Se abrió una nueva convocatoria para laborantes.
+
+{% include "_activity_details.txt.j2" %}
+
+Carreras convocadas: {% if payload.degree_names %}{{ payload.degree_names | join(", ") }}{% else %}Todas las carreras{% endif %}
+
+Revisa y responde la invitación aquí: {{ invitations_url }}
+
+Vinculación Temprana UFRO
