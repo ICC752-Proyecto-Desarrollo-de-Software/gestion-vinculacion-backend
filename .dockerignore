@@ -13,7 +13,8 @@ docker-compose*.yml
 .env
 .env.*
 !.env.example
-firebase-adminsdk.json
+**/*firebase-adminsdk*.json
+**/*credentials*.json
 *.pem
 *.key
 

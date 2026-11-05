@@ -5,12 +5,12 @@ No contiene lógica de negocio ni dependencias de capas superiores.
 El commit/rollback lo controla el servicio.
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth.models.user_model import User
-from app.modules.activities.models.activity_model import Activity
+from app.modules.activities.models.activity_model import Activity, ActivityStatus
 from app.modules.application_call.models.activity_staff_model import ActivityStaff
 from app.modules.application_call.models.application_call_degree_model import (
     ApplicationCallDegree,
@@ -24,7 +24,11 @@ from app.modules.application_call.models.call_application_model import (
     CallApplication,
 )
 from app.modules.student_staff.models.degree_model import Degree
-from app.modules.student_staff.models.student_staff_model import StudentStaff
+from app.modules.student_staff.models.faculty_model import Faculty
+from app.modules.student_staff.models.student_staff_model import (
+    StaffStatus,
+    StudentStaff,
+)
 
 # --------------------------------------------------------------------------
 # Convocatorias
@@ -74,6 +78,65 @@ async def list_calls(session: AsyncSession) -> list[ApplicationCall]:
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def list_available_calls(
+    session: AsyncSession,
+    staff_id: int,
+    degree_id: int,
+) -> list[tuple[ApplicationCall, CallApplication | None]]:
+    """Lista las convocatorias abiertas visibles para un laborante.
+
+    Aplica las condiciones del flujo: la convocatoria está abierta, su
+    actividad no está cancelada ni finalizada y la carrera del laborante está
+    habilitada (o la convocatoria no restringe carreras). Incluye la
+    postulación del laborante, si ya respondió.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        staff_id (int): Identificador del laborante autenticado.
+        degree_id (int): Identificador de la carrera del laborante.
+
+    Returns:
+        list[tuple[ApplicationCall, CallApplication | None]]: Convocatorias con
+            la postulación del laborante (None si aún no responde), ordenadas
+            por fecha de inicio de la actividad.
+    """
+    has_degree_filter = exists().where(
+        ApplicationCallDegree.call_degree_id_call == ApplicationCall.id_call
+    )
+    matches_degree = exists().where(
+        and_(
+            ApplicationCallDegree.call_degree_id_call == ApplicationCall.id_call,
+            ApplicationCallDegree.call_degree_id_degree == degree_id,
+        )
+    )
+    stmt = (
+        select(ApplicationCall, CallApplication)
+        .join(Activity, Activity.id_activity == ApplicationCall.call_id_activity)
+        .outerjoin(
+            CallApplication,
+            and_(
+                CallApplication.application_id_call == ApplicationCall.id_call,
+                CallApplication.application_id_staff == staff_id,
+            ),
+        )
+        .options(
+            selectinload(ApplicationCall.degrees).selectinload(
+                ApplicationCallDegree.degree
+            )
+        )
+        .where(
+            ApplicationCall.call_status == CallStatus.OPEN,
+            Activity.activity_status.notin_(
+                (ActivityStatus.CANCELLED, ActivityStatus.FINISHED)
+            ),
+            or_(~has_degree_filter, matches_degree),
+        )
+        .order_by(Activity.activity_start_datetime.asc())
+    )
+    result = await session.execute(stmt)
+    return [(call, application) for call, application in result.all()]
 
 
 async def create_call(session: AsyncSession, activity_id: str) -> ApplicationCall:
@@ -188,6 +251,71 @@ async def get_degrees_by_ids(
     return list(result.scalars().all())
 
 
+async def get_faculties_by_ids(
+    session: AsyncSession, faculty_ids: list[int]
+) -> list[Faculty]:
+    """Obtiene las facultades que existen de una lista de IDs.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        faculty_ids (list[int]): Identificadores de facultades a validar.
+
+    Returns:
+        list[Faculty]: Facultades encontradas (las inexistentes se omiten).
+    """
+    if not faculty_ids:
+        return []
+    stmt = select(Faculty).where(Faculty.id_faculty.in_(faculty_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_degrees_by_faculty_ids(
+    session: AsyncSession, faculty_ids: list[int]
+) -> list[Degree]:
+    """Obtiene todas las carreras pertenecientes a las facultades indicadas.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        faculty_ids (list[int]): Identificadores de facultades.
+
+    Returns:
+        list[Degree]: Carreras encontradas en esas facultades.
+    """
+    if not faculty_ids:
+        return []
+    stmt = select(Degree).where(Degree.degree_id_faculty.in_(faculty_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_eligible_staff_by_degree_ids(
+    session: AsyncSession, degree_ids: list[int] | None
+) -> list[StudentStaff]:
+    """Obtiene laborantes aprobados elegibles según las carreras convocadas.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        degree_ids (list[int] | None): Carreras destinatarias. Si es None o
+            vacío, retorna todos los laborantes aprobados.
+
+    Returns:
+        list[StudentStaff]: Laborantes aprobados con usuario, carrera y facultad cargados.
+    """
+    stmt = (
+        select(StudentStaff)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.staff_status == StaffStatus.APPROVED)
+    )
+    if degree_ids:
+        stmt = stmt.where(StudentStaff.staff_id_degree.in_(degree_ids))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 # --------------------------------------------------------------------------
 # Laborante (resolución por email)
 # --------------------------------------------------------------------------
@@ -214,6 +342,56 @@ async def get_staff_by_email(session: AsyncSession, email: str) -> StudentStaff 
     )
     result = await session.execute(stmt)
     return result.scalars().first()
+
+
+async def get_staff_by_id(session: AsyncSession, staff_id: int) -> StudentStaff | None:
+    """Obtiene el perfil de laborante por su ID con datos de usuario y carrera."""
+    stmt = (
+        select(StudentStaff)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.id_staff == staff_id)
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def search_staff_for_assignment(
+    session: AsyncSession,
+    q: str | None = None,
+    degree_id: int | None = None,
+    faculty_id: int | None = None,
+) -> list[StudentStaff]:
+    """Lista laborantes aprobados para asignación directa con filtros opcionales."""
+    stmt = (
+        select(StudentStaff)
+        .join(StudentStaff.user)
+        .join(StudentStaff.degree)
+        .outerjoin(Degree.faculty)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.staff_status == StaffStatus.APPROVED)
+    )
+    if q:
+        q_like = f"%{q}%"
+        stmt = stmt.where(
+            or_(
+                User.user_name.ilike(q_like),
+                User.user_lastname.ilike(q_like),
+                User.user_email.ilike(q_like),
+            )
+        )
+    if degree_id is not None:
+        stmt = stmt.where(StudentStaff.staff_id_degree == degree_id)
+    if faculty_id is not None:
+        stmt = stmt.where(Degree.degree_id_faculty == faculty_id)
+    stmt = stmt.order_by(User.user_name.asc(), User.user_lastname.asc())
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
 
 
 # --------------------------------------------------------------------------

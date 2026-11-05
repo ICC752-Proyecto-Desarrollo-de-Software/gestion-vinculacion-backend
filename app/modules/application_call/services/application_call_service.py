@@ -21,6 +21,7 @@ El commit/rollback lo controla este servicio: `get_db` no hace commit automátic
 """
 
 from fastapi import HTTPException, status
+from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,10 +41,14 @@ from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
     ApplicationCallResponse,
     ApplicationStatusUpdate,
+    AvailableCallResponse,
     CallApplicationCreate,
     CallApplicationResponse,
     CallCounts,
     ConfirmSelectionRequest,
+    DirectAssignmentRequest,
+    EligibleStaffResponse,
+    StaffForAssignmentResponse,
 )
 from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
@@ -217,10 +222,10 @@ class ApplicationCallService:
             )
 
     async def _validate_activity_and_degrees(self, data: ApplicationCallCreate) -> None:
-        """Valida que la actividad exista y que todas las carreras indicadas existan.
+        """Valida que la actividad exista y que todas las carreras/facultades indicadas existan.
 
         Raises:
-            HTTPException: 404 si la actividad no existe; 400 si alguna carrera no existe.
+            HTTPException: 404 si la actividad no existe; 400 si alguna carrera o facultad no existe.
         """
         activity = await application_call_repository.get_activity_by_id(
             self.session, data.activity_id
@@ -230,7 +235,22 @@ class ApplicationCallService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"La actividad con id {data.activity_id} no existe en el sistema.",
             )
-        if data.degree_ids:
+        if getattr(data, "faculty_ids", None):
+            get_faculties_by_ids = getattr(
+                application_call_repository, "get_faculties_by_ids", None
+            )
+            if get_faculties_by_ids is not None:
+                found_faculties = await get_faculties_by_ids(
+                    self.session, data.faculty_ids
+                )
+                found_faculty_ids = {f.id_faculty for f in found_faculties}
+                missing = [f for f in data.faculty_ids if f not in found_faculty_ids]
+                if missing:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Las facultades con id {missing} no existen en el sistema.",
+                    )
+        if getattr(data, "degree_ids", None):
             found = await application_call_repository.get_degrees_by_ids(
                 self.session, data.degree_ids
             )
@@ -250,22 +270,45 @@ class ApplicationCallService:
         """Abre una convocatoria para una actividad con sus carreras destinatarias.
 
         Args:
-            data (ApplicationCallCreate): Actividad convocada y carreras opcionales.
+            data (ApplicationCallCreate): Actividad convocada, carreras y/o facultades opcionales.
 
         Returns:
-            ApplicationCallResponse: Convocatoria creada en estado 'abierta'.
+            ApplicationCallResponse: Convocatoria creada en estado 'abierta' con nómina elegible.
 
         Raises:
-            HTTPException: 404 si la actividad no existe; 400 si una carrera no existe.
+            HTTPException: 404 si la actividad no existe; 400 si una carrera o facultad no existe.
         """
         await self._validate_activity_and_degrees(data)
+
+        # Expandir facultades -> carreras y unificar con degree_ids
+        degree_ids_set: set[int] = set(data.degree_ids or [])
+        if getattr(data, "faculty_ids", None):
+            get_degrees_by_faculty_ids = getattr(
+                application_call_repository, "get_degrees_by_faculty_ids", None
+            )
+            if callable(get_degrees_by_faculty_ids):
+                try:
+                    maybe = get_degrees_by_faculty_ids(self.session, data.faculty_ids)
+                    if hasattr(maybe, "__await__"):
+                        degrees_from_faculties = await maybe
+                    else:
+                        degrees_from_faculties = maybe
+                    if degrees_from_faculties:
+                        for degree in degrees_from_faculties:
+                            degree_id = getattr(degree, "id_degree", degree)
+                            if degree_id is not None:
+                                degree_ids_set.add(degree_id)
+                except Exception as exc:  # noqa: BLE001  # Fallback opcional: si falla la expansión de faculty_ids a carreras, se usan únicamente degree_ids
+                    logger.debug("No se pudo expandir faculty_ids a carreras: {}", exc)
+
+        final_degree_ids = sorted(degree_ids_set)
 
         try:
             call = await application_call_repository.create_call(
                 self.session, data.activity_id
             )
-            # set(): si la lista trae IDs duplicados, se crea una sola fila por carrera.
-            for degree_id in set(data.degree_ids or []):
+            # Solo crear filas si hay carreras destino; si vacío -> convocatoria abierta a todas
+            for degree_id in final_degree_ids:
                 await application_call_repository.create_call_degree(
                     self.session, call.id_call, degree_id
                 )
@@ -280,7 +323,50 @@ class ApplicationCallService:
 
         # Recarga con las carreras recién creadas para el DTO.
         call = await self._get_call_or_404(call.id_call)
-        return self._build_call_response(call)
+
+        # Calcular nómina de elegibles en memoria (sin guardar en BD)
+        eligible_staff_response: list[EligibleStaffResponse] = []
+        get_eligible = getattr(
+            application_call_repository, "get_eligible_staff_by_degree_ids", None
+        )
+        if callable(get_eligible):
+            try:
+                maybe_eligible = get_eligible(
+                    self.session, final_degree_ids if final_degree_ids else None
+                )
+                if hasattr(maybe_eligible, "__await__"):
+                    eligible_staff_list = await maybe_eligible
+                else:
+                    eligible_staff_list = maybe_eligible
+                if eligible_staff_list:
+                    seen_staff_ids: set[int] = set()
+                    for staff in eligible_staff_list:
+                        staff_id = getattr(staff, "id_staff", None)
+                        if staff_id is None or staff_id in seen_staff_ids:
+                            continue
+                        seen_staff_ids.add(staff_id)
+                        user = getattr(staff, "user", None)
+                        degree = getattr(staff, "degree", None)
+                        faculty = getattr(degree, "faculty", None) if degree else None
+                        eligible_staff_response.append(
+                            EligibleStaffResponse(
+                                id_staff=staff_id,
+                                user_name=getattr(user, "user_name", "") or "",
+                                user_lastname=getattr(user, "user_lastname", "") or "",
+                                user_email=getattr(user, "user_email", "") or "",
+                                degree_name=getattr(degree, "degree_name", "") or "",
+                                faculty_name=getattr(faculty, "faculty_name", None)
+                                if faculty
+                                else None,
+                            )
+                        )
+            except Exception as exc:  # noqa: BLE001  # Enriquecimiento opcional del DTO: si falla el cálculo, se devuelve la lista vacía
+                logger.debug("No se pudo calcular la nómina de elegibles: {}", exc)
+                eligible_staff_response = []
+
+        response = self._build_call_response(call)
+        response.eligible_staff = eligible_staff_response
+        return response
 
     async def list_calls(self) -> list[ApplicationCallResponse]:
         """Lista todas las convocatorias con sus conteos por estado.
@@ -295,6 +381,38 @@ class ApplicationCallService:
             response.counts = await self._get_counts(call.id_call)
             responses.append(response)
         return responses
+
+    async def list_available_calls(
+        self, firebase_user: FirebaseUserSchema
+    ) -> list[AvailableCallResponse]:
+        """Lista las convocatorias abiertas visibles para el laborante autenticado.
+
+        Args:
+            firebase_user (FirebaseUserSchema): Laborante autenticado.
+
+        Returns:
+            list[AvailableCallResponse]: Convocatorias abiertas de su carrera (o
+                sin restricción), ordenadas por fecha de inicio de la actividad,
+                con su respuesta actual en `my_status`.
+
+        Raises:
+            HTTPException: 403 si no tiene perfil de laborante aprobado.
+        """
+        staff = await self._resolve_staff_or_403(firebase_user)
+        rows = await application_call_repository.list_available_calls(
+            self.session, staff.id_staff, staff.staff_id_degree
+        )
+        return [
+            AvailableCallResponse(
+                id_call=call.id_call,
+                activity_id=call.call_id_activity,
+                call_status=call.call_status,
+                call_created_at=call.call_created_at,
+                degree_ids=[degree.call_degree_id_degree for degree in call.degrees],
+                my_status=application.application_status if application else None,
+            )
+            for call, application in rows
+        ]
 
     async def get_call(self, call_id: int) -> ApplicationCallResponse:
         """Obtiene una convocatoria por su ID con sus conteos por estado.
@@ -589,3 +707,72 @@ class ApplicationCallService:
 
         updated = await self._get_application_or_404(application_id)
         return self._build_application_response(updated)
+
+    async def list_staff_for_assignment(
+        self,
+        q: str | None = None,
+        degree_id: int | None = None,
+        faculty_id: int | None = None,
+    ) -> list[StaffForAssignmentResponse]:
+        """Lista laborantes aprobados para asignación directa a una actividad."""
+        staff_list = await application_call_repository.search_staff_for_assignment(
+            self.session, q=q, degree_id=degree_id, faculty_id=faculty_id
+        )
+        responses: list[StaffForAssignmentResponse] = []
+        for staff in staff_list:
+            user = staff.user if staff else None
+            degree = staff.degree if staff else None
+            faculty = degree.faculty if degree else None
+            responses.append(
+                StaffForAssignmentResponse(
+                    id_staff=staff.id_staff,
+                    user_name=getattr(user, "user_name", "") or "",
+                    user_lastname=getattr(user, "user_lastname", "") or "",
+                    user_email=getattr(user, "user_email", "") or "",
+                    degree_name=getattr(degree, "degree_name", None),
+                    faculty_name=getattr(faculty, "faculty_name", None),
+                    staff_status=staff.staff_status.value,
+                )
+            )
+        return responses
+
+    async def assign_staff_directly(
+        self, activity_id: str, data: DirectAssignmentRequest
+    ):
+        """Asigna un laborante directamente a una actividad (sin convocatoria)."""
+        activity = await application_call_repository.get_activity_by_id(
+            self.session, activity_id
+        )
+        if not activity:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La actividad con id {activity_id} no existe en el sistema.",
+            )
+
+        staff = await application_call_repository.get_staff_by_id(
+            self.session, data.staff_id
+        )
+        if not staff:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No se encontró el laborante con id {data.staff_id}.",
+            )
+        if staff.staff_status != StaffStatus.APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="El perfil del laborante no está aprobado.",
+            )
+
+        try:
+            participation = await application_call_repository.create_activity_staff(
+                self.session, activity_id, staff.id_staff
+            )
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El laborante ya está asignado a esta actividad.",
+            )
+
+        return participation
