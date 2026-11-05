@@ -30,6 +30,9 @@ CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
 ]
 
+# Prefijo del bloque de participantes que se agrega a la descripción del evento
+ATTENDEES_NOTE_PREFIX = "Participantes convocados:"
+
 # Excepciones comunes de transporte y red
 NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
 
@@ -62,7 +65,7 @@ def _apply_attendees_fallback(body: dict[str, Any], attendees: list[str]) -> Non
     """
     body.pop("attendees", None)
     if attendees:
-        attendees_note = f"\n\nParticipantes convocados: {', '.join(attendees)}"
+        attendees_note = f"\n\n{ATTENDEES_NOTE_PREFIX} {', '.join(attendees)}"
         current_desc = str(body.get("description") or "")
         body["description"] = f"{current_desc}{attendees_note}"
 
