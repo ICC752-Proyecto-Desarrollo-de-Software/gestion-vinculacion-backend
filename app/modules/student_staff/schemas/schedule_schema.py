@@ -1,6 +1,6 @@
-"""Esquemas Pydantic para la gestión de horarios académicos y bloques de clase."""
+"""Esquemas Pydantic para la gestión de horarios académicos y disponibilidad de laborantes."""
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -64,4 +64,84 @@ class ScheduleUpdate(BaseModel):
     schedule_comments: str | None = Field(None, description="Comentarios o notas del horario")
     blocks: list[ClassBlockCreate] = Field(
         ..., description="Lista completa de bloques que reemplazarán los existentes"
+    )
+
+
+class ScheduleCommentUpdate(BaseModel):
+    """Esquema para la actualización exclusiva de los comentarios del horario (PATCH)."""
+
+    schedule_comments: str = Field(
+        ..., max_length=500, description="Comentario o nota sobre la disponibilidad del periodo"
+    )
+
+
+class AvailabilityCheckRequest(BaseModel):
+    """Solicitud para verificar la disponibilidad de laborantes para un rango de fecha y hora."""
+
+    start_datetime: datetime = Field(
+        ..., description="Fecha y hora de inicio de la actividad proyectada"
+    )
+    end_datetime: datetime = Field(
+        ..., description="Fecha y hora de término de la actividad proyectada"
+    )
+    staff_ids: list[int] | None = Field(
+        None, description="Lista explícita de IDs de laborantes a consultar (opcional)"
+    )
+    degree_id: int | None = Field(
+        None, description="Filtrar disponibilidad por ID de carrera (opcional)"
+    )
+    faculty_id: int | None = Field(
+        None, description="Filtrar disponibilidad por ID de facultad (opcional)"
+    )
+    year: int | None = Field(
+        None, ge=2000, le=2100, description="Año académico (opcional, derivado si se omite)"
+    )
+    semester: int | None = Field(
+        None, ge=1, le=2, description="Semestre académico 1 o 2 (opcional, derivado si se omite)"
+    )
+
+    @model_validator(mode="after")
+    def validate_datetimes(self) -> "AvailabilityCheckRequest":
+        """Valida que la fecha de término sea posterior a la de inicio."""
+        if self.end_datetime <= self.start_datetime:
+            raise ValueError("La fecha y hora de término debe ser posterior a la de inicio.")
+        return self
+
+
+class OverlappingBlockInfo(BaseModel):
+    """Información de un bloque de clase que genera tope de horario."""
+
+    subject_code: str = Field(..., description="Código de la asignatura")
+    subject_name: str = Field(..., description="Nombre de la asignatura")
+    block_start_time: time = Field(..., description="Hora de inicio de la clase")
+    block_end_time: time = Field(..., description="Hora de término de la clase")
+
+
+class StaffAvailabilityResult(BaseModel):
+    """Resultado individual de disponibilidad para un laborante."""
+
+    id_staff: int = Field(..., description="ID del laborante")
+    staff_name: str = Field(..., description="Nombre completo del laborante")
+    staff_email: str = Field(..., description="Correo institucional del laborante")
+    busy: bool = Field(
+        ..., description="True si tiene tope de horario con clases, False si está disponible"
+    )
+    overlapping_blocks: list[OverlappingBlockInfo] = Field(
+        default_factory=list, description="Lista de clases que topan en el horario"
+    )
+
+
+class AvailabilityCheckResponse(BaseModel):
+    """Respuesta completa del chequeo de disponibilidad en lote."""
+
+    check_date: date = Field(..., description="Fecha evaluada")
+    start_time: time = Field(..., description="Hora inicio consultada")
+    end_time: time = Field(..., description="Hora término consultada")
+    year: int = Field(..., description="Año académico evaluado")
+    semester: int = Field(..., description="Semestre académico evaluado")
+    results: list[StaffAvailabilityResult] = Field(
+        default_factory=list, description="Estado de disponibilidad por laborante"
+    )
+    missing_staff_ids: list[int] = Field(
+        default_factory=list, description="IDs de laborantes solicitados que no fueron encontrados"
     )
