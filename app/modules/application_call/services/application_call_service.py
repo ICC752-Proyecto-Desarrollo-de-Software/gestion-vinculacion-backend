@@ -973,3 +973,25 @@ class ApplicationCallService:
         )
 
         return participation
+
+    async def list_activity_recipients(self, activity_id: str) -> list[RecipientInfo]:
+        """Lista los laborantes de una actividad como destinatarios de correo.
+
+        Excluye a quienes tienen `attended = False` y a quienes no tienen correo.
+
+        Args:
+            activity_id (str): Identificador de la actividad (id Google Calendar).
+
+        Returns:
+            list[RecipientInfo]: Destinatarios válidos.
+        """
+        rows = await application_call_repository.list_activity_staff_by_activity(
+            self.session, activity_id
+        )
+        recipients: list[RecipientInfo] = []
+        for row in rows:
+            if row.act_staff_attended is False:
+                continue
+            if (recipient := _recipient_from_staff(row.student_staff)) is not None:
+                recipients.append(recipient)
+        return recipients

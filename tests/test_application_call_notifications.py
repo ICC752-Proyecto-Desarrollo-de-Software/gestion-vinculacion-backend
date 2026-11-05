@@ -300,3 +300,25 @@ async def test_assign_staff_directly_notifies_only_scheduled(
         assert payload.via_call is False
     else:
         notification_service.notify_staff_assigned.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_list_activity_recipients_excludes_dropped_staff(mock_session):
+    def _row(email, attended):
+        user = MagicMock(user_name="N", user_lastname="A", user_email=email)
+        return MagicMock(
+            act_staff_attended=attended,
+            student_staff=MagicMock(user=user),
+        )
+
+    rows = [
+        _row("a@ufromail.cl", None),
+        _row("b@ufromail.cl", True),
+        _row("c@ufromail.cl", False),
+    ]
+    with patch(REPO_PATH) as repo:
+        repo.list_activity_staff_by_activity = AsyncMock(return_value=rows)
+        service = ApplicationCallService(mock_session)
+        recipients = await service.list_activity_recipients("act-001")
+
+    assert [r.email for r in recipients] == ["a@ufromail.cl", "b@ufromail.cl"]

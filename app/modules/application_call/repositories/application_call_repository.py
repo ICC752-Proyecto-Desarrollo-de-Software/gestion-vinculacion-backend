@@ -603,3 +603,28 @@ async def create_activity_staff(
     session.add(participation)
     await session.flush()
     return participation
+
+
+async def list_activity_staff_by_activity(
+    session: AsyncSession, activity_id: str
+) -> list[ActivityStaff]:
+    """Lista los registros de participación de una actividad con laborante y usuario.
+
+    No filtra por asistencia: esa decisión corresponde al servicio.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad (id Google Calendar).
+
+    Returns:
+        list[ActivityStaff]: Registros con `student_staff` y su `user` cargados.
+    """
+    stmt = (
+        select(ActivityStaff)
+        .where(ActivityStaff.act_staff_id_activity == activity_id)
+        .options(
+            selectinload(ActivityStaff.student_staff).selectinload(StudentStaff.user)
+        )
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
