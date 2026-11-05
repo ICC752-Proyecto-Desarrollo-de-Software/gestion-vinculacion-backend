@@ -12,15 +12,23 @@ from app.modules.application_call.models.application_call_model import (
     ApplicationCall,
     CallStatus,
 )
+from app.modules.application_call.models.call_application_model import (
+    ApplicationStatus,
+)
 from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
+    ApplicationStatusUpdate,
+    ConfirmSelectionRequest,
+    DirectAssignmentRequest,
 )
 from app.modules.application_call.services.application_call_service import (
     ApplicationCallService,
 )
+from app.modules.student_staff.models.student_staff_model import StaffStatus
 from app.shared.notifications.schemas.notification_schema import (
     CallOpenedPayload,
     RecipientInfo,
+    StaffAssignedPayload,
 )
 from app.shared.notifications.services.notification_service import (
     NotificationService,
@@ -178,3 +186,117 @@ async def test_create_call_recipient_query_failure_does_not_break_response(
 
     assert result.id_call == 1
     notification_service.notify_call_opened.assert_not_called()
+
+
+def _application(app_id: int, status: ApplicationStatus, email: str) -> MagicMock:
+    application = MagicMock()
+    application.id_application = app_id
+    application.application_status = status
+    application.application_id_call = 1
+    application.application_id_staff = app_id
+    application.student_staff = _staff("Laborante Uno", email)
+    return application
+
+
+@pytest.mark.anyio
+async def test_confirm_selection_notifies_only_newly_selected(mock_session, activity):
+    notification_service = MagicMock(spec=NotificationService)
+    service = ApplicationCallService(mock_session, None, notification_service)
+    call = _call_with_degrees([])
+    new = _application(100, ApplicationStatus.ACCEPTED, "a@ufromail.cl")
+    old = _application(101, ApplicationStatus.SELECTED, "b@ufromail.cl")
+
+    with patch(REPO_PATH) as mock_repo:
+        mock_repo.get_call_by_id = AsyncMock(return_value=call)
+        mock_repo.list_applications_by_call = AsyncMock(return_value=[new, old])
+        mock_repo.update_application_status = AsyncMock()
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.update_call_status = AsyncMock()
+        mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
+        mock_repo.count_applications_by_call = AsyncMock(return_value={})
+        await service.confirm_selection(
+            1, ConfirmSelectionRequest(selected_ids=[100, 101])
+        )
+
+    notification_service.notify_staff_assigned.assert_called_once()
+    recipients, payload = notification_service.notify_staff_assigned.call_args.args
+    assert recipients == [RecipientInfo(name="Laborante Uno", email="a@ufromail.cl")]
+    assert isinstance(payload, StaffAssignedPayload)
+    assert payload.via_call is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "new_status, should_notify",
+    [
+        (ApplicationStatus.SELECTED, True),
+        (ApplicationStatus.WAITLISTED, False),
+    ],
+)
+async def test_update_application_status_notifies_only_on_selected(
+    mock_session, activity, new_status, should_notify
+):
+    notification_service = MagicMock(spec=NotificationService)
+    service = ApplicationCallService(mock_session, None, notification_service)
+    call = _call_with_degrees([])
+    application = _application(100, ApplicationStatus.WAITLISTED, "a@ufromail.cl")
+    if new_status == ApplicationStatus.WAITLISTED:
+        application.application_status = ApplicationStatus.ACCEPTED
+
+    with patch(REPO_PATH) as mock_repo:
+        mock_repo.get_call_by_id = AsyncMock(return_value=call)
+        mock_repo.get_application_by_id = AsyncMock(return_value=application)
+        mock_repo.update_application_status = AsyncMock(return_value=application)
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
+        service._build_application_response = MagicMock()
+        await service.update_application_status(
+            1, 100, ApplicationStatusUpdate(status=new_status)
+        )
+
+    if should_notify:
+        notification_service.notify_staff_assigned.assert_called_once()
+        recipients, payload = notification_service.notify_staff_assigned.call_args.args
+        assert recipients == [
+            RecipientInfo(name="Laborante Uno", email="a@ufromail.cl")
+        ]
+        assert payload.via_call is True
+    else:
+        notification_service.notify_staff_assigned.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "status, ends_in_past, should_notify",
+    [
+        (ActivityStatus.SCHEDULED, False, True),
+        (ActivityStatus.CANCELLED, False, False),
+        (ActivityStatus.SCHEDULED, True, False),
+    ],
+)
+async def test_assign_staff_directly_notifies_only_scheduled(
+    mock_session, activity, status, ends_in_past, should_notify
+):
+    notification_service = MagicMock(spec=NotificationService)
+    service = ApplicationCallService(mock_session, None, notification_service)
+    activity.activity_status = status
+    if ends_in_past:
+        activity.activity_end_datetime = datetime.now(UTC) - timedelta(hours=1)
+    staff = _staff("Laborante Uno", "a@ufromail.cl")
+    staff.staff_status = StaffStatus.APPROVED
+
+    with patch(REPO_PATH) as mock_repo:
+        mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
+        mock_repo.get_staff_by_id = AsyncMock(return_value=staff)
+        mock_repo.create_activity_staff = AsyncMock(return_value=MagicMock())
+        await service.assign_staff_directly(
+            "act-001", DirectAssignmentRequest(staff_id=1)
+        )
+        assert mock_repo.get_activity_by_id.await_count == 1
+
+    if should_notify:
+        notification_service.notify_staff_assigned.assert_called_once()
+        _, payload = notification_service.notify_staff_assigned.call_args.args
+        assert payload.via_call is False
+    else:
+        notification_service.notify_staff_assigned.assert_not_called()

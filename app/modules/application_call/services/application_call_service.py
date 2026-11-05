@@ -61,6 +61,7 @@ from app.shared.notifications.schemas.notification_schema import (
     ActivityInfo,
     CallOpenedPayload,
     RecipientInfo,
+    StaffAssignedPayload,
 )
 from app.shared.notifications.services.notification_service import (
     NotificationService,
@@ -145,6 +146,57 @@ class ApplicationCallService:
             coordinator_name=coordinator_name,
             coordinator_email=coordinator_email,
         )
+
+    def _recipients_for_assignment(
+        self, staff_list: list[StudentStaff]
+    ) -> list[RecipientInfo]:
+        """Convierte laborantes en destinatarios sin lanzar nunca.
+
+        Devuelve lista vacía si no hay servicio de notificaciones; omite a los
+        laborantes sin usuario o correo.
+        """
+        if self.notification_service is None:
+            return []
+        recipients: list[RecipientInfo] = []
+        for staff in staff_list:
+            try:
+                recipient = _recipient_from_staff(staff)
+            except Exception:  # noqa: BLE001  # Un destinatario inválido no debe romper la asignación
+                logger.exception("No se pudo armar el destinatario de la asignación")
+                continue
+            if recipient is not None:
+                recipients.append(recipient)
+        return recipients
+
+    async def _notify_staff_assigned(
+        self,
+        activity_id: str,
+        recipients: list[RecipientInfo],
+        via_call: bool,
+        activity: Activity | None = None,
+    ) -> None:
+        """Encola el correo de asignación a una actividad programada.
+
+        Nunca lanza: un fallo de notificación no debe afectar la respuesta.
+        Si ya se cargó la actividad, se pasa en `activity` para no volver a leerla.
+        """
+        if self.notification_service is None or not recipients:
+            return
+        try:
+            if activity is None:
+                activity = await application_call_repository.get_activity_by_id(
+                    self.session, activity_id
+                )
+            if activity is None or not _is_activity_scheduled(activity):
+                return
+            payload = StaffAssignedPayload(
+                activity=self._build_activity_info(activity), via_call=via_call
+            )
+            self.notification_service.notify_staff_assigned(recipients, payload)
+        except Exception:  # noqa: BLE001  # Un fallo de notificación nunca debe romper la asignación
+            logger.exception(
+                "No se pudo notificar la asignación a la actividad {}", activity_id
+            )
 
     # --------------------------------------------------------------------------
     # Métodos privados de mapeo (DTO builders)
@@ -700,6 +752,7 @@ class ApplicationCallService:
                 ),
             )
 
+        newly_selected: list[StudentStaff] = []
         try:
             for app_id in selected_ids:
                 app = applications_by_id[app_id]
@@ -712,6 +765,7 @@ class ApplicationCallService:
                         call.call_id_activity,
                         app.application_id_staff,
                     )
+                    newly_selected.append(app.student_staff)
 
             for app in applications:
                 if (
@@ -736,6 +790,12 @@ class ApplicationCallService:
                     "para esta actividad; la selección fue revertida."
                 ),
             )
+
+        await self._notify_staff_assigned(
+            call.call_id_activity,
+            self._recipients_for_assignment(newly_selected),
+            via_call=True,
+        )
 
         call = await self._get_call_or_404(call_id)
         response = self._build_call_response(call)
@@ -828,6 +888,13 @@ class ApplicationCallService:
                 detail="El laborante ya estaba registrado en activity_staff para esta actividad.",
             )
 
+        if new_status == ApplicationStatus.SELECTED:
+            await self._notify_staff_assigned(
+                call.call_id_activity,
+                self._recipients_for_assignment([application.student_staff]),
+                via_call=True,
+            )
+
         updated = await self._get_application_or_404(application_id)
         return self._build_application_response(updated)
 
@@ -897,5 +964,12 @@ class ApplicationCallService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="El laborante ya está asignado a esta actividad.",
             )
+
+        await self._notify_staff_assigned(
+            activity_id,
+            self._recipients_for_assignment([staff]),
+            via_call=False,
+            activity=activity,
+        )
 
         return participation
