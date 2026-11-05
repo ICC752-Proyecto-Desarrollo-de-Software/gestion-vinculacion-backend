@@ -35,6 +35,7 @@ from app.shared.calendar.schemas.calendar_schema import (
 )
 from app.shared.calendar.services.calendar_service import CalendarService
 from app.shared.notifications.schemas.notification_schema import (
+    ActivityCancelledPayload,
     ActivityInfo,
     ActivityRescheduledPayload,
     RecipientInfo,
@@ -528,7 +529,36 @@ class ActivityService:
                 detail=f"La actividad con identificador '{activity_id}' no existe.",
             )
 
-        # 1. Intentar eliminar en Google Calendar (no bloqueante si ya fue borrado)
+        # 1. Si la actividad sigue programada, capturar la ficha y los destinatarios
+        # antes de borrar el evento (después ya no se pueden leer)
+        skip_notification = (
+            _compute_effective_status(
+                activity.activity_status, activity.activity_end_datetime
+            )
+            != ActivityStatus.SCHEDULED
+        )
+        snapshot: ActivityInfo | None = None
+        recipients: list[RecipientInfo] = []
+        if not skip_notification and self.notification_service is not None:
+            try:
+                event = None
+                try:
+                    event = self.calendar_service.get_event(activity_id)
+                except Exception as exc:  # noqa: BLE001  # Cualquier fallo de Calendar (DNS, token) usa el respaldo; el correo se envía igual
+                    logger.warning(
+                        f"No se pudo leer el evento {activity_id} para la notificación: {exc}"
+                    )
+                snapshot = _build_activity_info(
+                    _build_activity_response(activity, event)
+                )
+                recipients = await self._get_recipients_safely(activity_id)
+            except Exception as exc:  # noqa: BLE001  # Un fallo de notificación nunca debe romper la cancelación
+                logger.error(
+                    f"No se pudo preparar la notificación de cancelación: {exc}"
+                )
+                snapshot = None
+
+        # 2. Intentar eliminar en Google Calendar (no bloqueante si ya fue borrado)
         try:
             self.calendar_service.delete_event(activity_id)
         except (RuntimeError, ValueError, OSError) as exc:
@@ -536,8 +566,17 @@ class ActivityService:
                 f"Aviso: no se pudo eliminar el evento {activity_id} de Google Calendar (puede ya haber sido removido): {exc}"
             )
 
-        # 2. Cancelación lógica en PostgreSQL
+        # 3. Cancelación lógica en PostgreSQL (hace commit; si falla, no se notifica)
         await self.repository.update_status(activity, ActivityStatus.CANCELLED)
+
+        # 4. Encolar los correos solo después del commit
+        if snapshot is not None and recipients:
+            try:
+                self.notification_service.notify_activity_cancelled(
+                    recipients, ActivityCancelledPayload(activity=snapshot)
+                )
+            except Exception as exc:  # noqa: BLE001  # Un fallo de notificación nunca debe romper la cancelación
+                logger.error(f"No se pudo notificar la cancelación: {exc}")
         return {
             "status": "success",
             "message": f"Actividad {activity_id} cancelada exitosamente.",

@@ -170,10 +170,19 @@ async def cancel_activity(
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
     calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
+    recipients_provider: ActivityRecipientsProvider = Depends(
+        get_activity_recipients_provider
+    ),
 ) -> dict[str, str]:
     """Cancela lógicamente una actividad en PostgreSQL y remueve el evento de Google Calendar.
 
-    Requiere rol de Coordinador.
+    Requiere rol de Coordinador. Notifica por correo a los laborantes de la actividad.
     """
-    service = ActivityService(db, calendar_service)
+    service = ActivityService(
+        db,
+        calendar_service,
+        notification_service=notification_service,
+        recipients_provider=recipients_provider,
+    )
     return await service.cancel_activity(activity_id)
