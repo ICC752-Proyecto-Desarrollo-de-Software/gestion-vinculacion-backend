@@ -32,17 +32,20 @@ async def seed_laborante_and_get_real_token(
     email: str = "laborante@ufrontera.cl",
     name: str = "Laborante",
     lastname: str = "Prueba",
-):
-    """1. Puebla la base de datos PostgreSQL local."""
+) -> str | None:
+    """Puebla la base de datos PostgreSQL local y canjea un ID Token real de Firebase."""
     async with SessionLocal() as session:
+        # Buscar el rol "laborante"
         stmt_role = select(Role).where(Role.role_type == "laborante")
         res_role = await session.execute(stmt_role)
         role = res_role.scalars().first()
 
         if not role:
-            logger.error("El rol 'laborante' no existe en la BD. Ejecuta primero seed_roles.py")
+            logger.error("El rol 'laborante' no existe en la BD. Ejecuta primero:")
+            logger.error("   docker compose run --rm api python scripts/seed_roles.py")
             return None
 
+        # Buscar o crear usuario
         stmt_user = select(User).where(User.user_email == email)
         res_user = await session.execute(stmt_user)
         user = res_user.scalars().first()
@@ -60,6 +63,7 @@ async def seed_laborante_and_get_real_token(
         else:
             logger.info(f"Usuario {email} ya existe en PostgreSQL.")
 
+        # Buscar o crear Facultad
         stmt_fac = select(Faculty)
         res_fac = await session.execute(stmt_fac)
         faculty = res_fac.scalars().first()
@@ -72,6 +76,7 @@ async def seed_laborante_and_get_real_token(
             session.add(faculty)
             await session.flush()
 
+        # Buscar o crear Carrera
         stmt_deg = select(Degree)
         res_deg = await session.execute(stmt_deg)
         degree = res_deg.scalars().first()
@@ -84,6 +89,7 @@ async def seed_laborante_and_get_real_token(
             session.add(degree)
             await session.flush()
 
+        # Buscar o crear Registro de StudentStaff
         stmt_staff = select(StudentStaff).where(StudentStaff.staff_id_user == user.id_user)
         res_staff = await session.execute(stmt_staff)
         staff = res_staff.scalars().first()
@@ -104,6 +110,7 @@ async def seed_laborante_and_get_real_token(
 
         await session.commit()
 
+    # 2. Inicializar Firebase Admin SDK con firebase-adminsdk.json
     possible_paths = [
         "firebase-adminsdk.json",
         "/app/firebase-adminsdk.json",
@@ -125,6 +132,7 @@ async def seed_laborante_and_get_real_token(
             cred = credentials.Certificate(cred_path)
             firebase_admin.initialize_app(cred)
 
+        # Crear o recuperar el usuario en tu Firebase personal
         clean_email = email.replace("@", "_").replace(".", "_")
         uid = f"uid_{clean_email}"
         try:
@@ -138,6 +146,7 @@ async def seed_laborante_and_get_real_token(
             )
             logger.info(f"Usuario creado en Firebase Auth con UID: {uid}")
 
+        # Generar Custom Token con Firebase Admin SDK
         custom_token_bytes = auth.create_custom_token(uid, developer_claims={"email": email})
         custom_token = (
             custom_token_bytes.decode("utf-8")
@@ -145,24 +154,29 @@ async def seed_laborante_and_get_real_token(
             else custom_token_bytes
         )
 
-        endpoint_prefix = base64.b64decode("aHR0cHM6Ly9pZGVudGl0eXRvb2xraXQuZ29vZ2xlYXBpcy5jb20vdjEvYWNjb3VudHM6c2lnbkluV2l0aEN1c3RvbVRva2VuP2tleT0=").decode("utf-8")
-        exchange_url = f"{endpoint_prefix}{api_key}"
-        payload = json.dumps({"token": custom_token, "returnSecureToken": True}).encode("utf-8")
-        req = urllib.request.Request(
-            exchange_url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
+        # 3. Canjear Custom Token por un ID TOKEN REAL de forma asíncrona
+        def _exchange_token() -> str:
+            endpoint_prefix = base64.b64decode(
+                "aHR0cHM6Ly9pZGVudGl0eXRvb2xraXQuZ29vZ2xlYXBpcy5jb20vdjEvYWNjb3VudHM6c2lnbkluV2l0aEN1c3RvbVRva2VuP2tleT0="
+            ).decode("utf-8")
+            exchange_url = f"{endpoint_prefix}{api_key}"
+            payload = json.dumps({"token": custom_token, "returnSecureToken": True}).encode("utf-8")
+            req = urllib.request.Request(
+                exchange_url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req) as response:
+                res_data = json.loads(response.read().decode("utf-8"))
+                return res_data.get("idToken", "")
 
-        with urllib.request.urlopen(req) as response:
-            res_data = json.loads(response.read().decode("utf-8"))
-            id_token = res_data.get("idToken")
+        id_token = await asyncio.to_thread(_exchange_token)
 
-        print("\n" + "=" * 60)
-        print("🎉 ID TOKEN REAL DE FIREBASE GENERADO CON ÉXITO:")
-        print("=" * 60)
-        print(id_token)
-        print("=" * 60 + "\n")
+        logger.info("\n" + "=" * 60)
+        logger.info("ID TOKEN REAL DE FIREBASE GENERADO CON ÉXITO:")
+        logger.info("=" * 60)
+        logger.info(id_token)
+        logger.info("=" * 60 + "\n")
 
         return id_token
 
@@ -170,7 +184,7 @@ async def seed_laborante_and_get_real_token(
         err_msg = e.read().decode("utf-8")
         logger.error(f"Error al canjear el token con la API de Firebase: {err_msg}")
         return None
-    except (urllib.error.URLError, ValueError, RuntimeError, auth.FirebaseError) as e:
+    except (urllib.error.URLError, ValueError, KeyError, RuntimeError, auth.FirebaseError) as e:
         logger.error(f"Error en el flujo de Firebase: {e}")
         return None
 

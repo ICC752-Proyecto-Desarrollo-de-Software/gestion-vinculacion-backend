@@ -1,6 +1,7 @@
 """Esquemas Pydantic para la gestión de horarios académicos y disponibilidad de laborantes."""
 
 from datetime import datetime, time
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -66,79 +67,83 @@ class ScheduleUpdate(BaseModel):
 
 
 class ScheduleCommentUpdate(BaseModel):
-    """Esquema para crear/modificar únicamente el comentario del horario (PATCH)."""
+    """Esquema para actualizar solo la nota/comentario del horario (PATCH)."""
 
     schedule_comments: str | None = Field(
-        ..., description="Comentario o nota para el horario del periodo"
+        None, description="Nuevo comentario o nota para el horario"
+    )
+
+
+class OverlappingBlockInfo(BaseModel):
+    """Información del bloque de clase que genera tope de horario."""
+
+    block_subject_name: str = Field(..., description="Nombre de la asignatura ocupada")
+    block_subject_code: str = Field(..., description="Código de la asignatura")
+    block_weekday: int = Field(..., description="Día de la semana ISO (1-7)")
+    block_start_time: time = Field(..., description="Hora de inicio de la clase")
+    block_end_time: time = Field(..., description="Hora de fin de la clase")
+
+
+class StaffAvailabilityResult(BaseModel):
+    """Resultado de disponibilidad individual de un laborante."""
+
+    staff_id: int = Field(..., description="ID único del laborante")
+    user_name: str = Field(..., description="Nombre del laborante")
+    user_lastname: str = Field(..., description="Apellido del laborante")
+    user_email: str = Field(..., description="Correo institucional")
+    busy: bool = Field(
+        ..., description="True si tiene choque de horario con alguna clase en el periodo"
+    )
+    overlapping_blocks: list[OverlappingBlockInfo] = Field(
+        default_factory=list,
+        description="Lista de bloques de clase que se traslapan con el rango consultado",
+    )
+
+
+class PeriodInfo(BaseModel):
+    """Periodo académico evaluado."""
+
+    year: int = Field(..., description="Año académico")
+    semester: int = Field(..., description="Semestre académico (1 o 2)")
+
+
+class AvailabilityCheckResponse(BaseModel):
+    """Respuesta masiva de disponibilidad de laborantes para una actividad."""
+
+    checked_period: PeriodInfo = Field(..., description="Periodo académico evaluado")
+    results: list[StaffAvailabilityResult] = Field(
+        ..., description="Resultados de disponibilidad por laborante"
+    )
+    missing_staff_ids: list[int] = Field(
+        default_factory=list,
+        description="Lista de IDs de laborantes consultados que no fueron encontrados",
     )
 
 
 class AvailabilityCheckRequest(BaseModel):
-    """Petición para consultar disponibilidad masiva de laborantes en un rango de fecha/hora."""
+    """Solicitud para verificar la disponibilidad de laborantes en una fecha y rango horario."""
 
-    start_datetime: datetime = Field(..., description="Fecha y hora de inicio de la actividad")
-    end_datetime: datetime = Field(..., description="Fecha y hora de término de la actividad")
+    start_datetime: datetime = Field(..., description="Fecha y hora inicio de la actividad")
+    end_datetime: datetime = Field(..., description="Fecha y hora término de la actividad")
     staff_ids: list[int] | None = Field(
         None, description="Lista opcional de IDs de laborantes a consultar"
     )
     degree_id: int | None = Field(
-        None, description="ID de carrera opcional para filtrar laborantes"
+        None, description="ID de carrera para filtrar laborantes pertenecientes a ella"
     )
     faculty_id: int | None = Field(
-        None, description="ID de facultad opcional para filtrar laborantes"
+        None, description="ID de facultad para filtrar laborantes de esa facultad"
     )
     year: int | None = Field(
-        None, description="Año académico (se deduce de start_datetime si es None)"
+        None, description="Año académico (opcional, derivado de start_datetime si falta)"
     )
     semester: int | None = Field(
-        None, description="Semestre académico 1 o 2 (se deduce de start_datetime si es None)"
+        None, description="Semestre académico 1 u 2 (opcional, derivado si falta)"
     )
 
     @model_validator(mode="after")
     def validate_datetimes(self) -> AvailabilityCheckRequest:
         """Valida que la fecha de término sea posterior a la de inicio."""
         if self.end_datetime <= self.start_datetime:
-            raise ValueError("La fecha de término debe ser posterior a la fecha de inicio.")
+            raise ValueError("La fecha/hora de término debe ser posterior a la de inicio.")
         return self
-
-
-class OverlappingBlockInfo(BaseModel):
-    """Detalle de un bloque de clase que choca con el horario consultado."""
-
-    block_subject_name: str = Field(..., description="Nombre del ramo")
-    block_subject_code: str = Field(..., description="Código del ramo")
-    block_weekday: int = Field(..., description="Día de la semana (1-7)")
-    block_start_time: time = Field(..., description="Hora inicio clase")
-    block_end_time: time = Field(..., description="Hora fin clase")
-
-
-class StaffAvailabilityResult(BaseModel):
-    """Resultado de disponibilidad para un laborante en particular."""
-
-    staff_id: int = Field(..., description="ID del laborante")
-    user_name: str = Field(..., description="Nombre del laborante")
-    user_lastname: str = Field(..., description="Apellido del laborante")
-    user_email: str = Field(..., description="Correo del laborante")
-    busy: bool = Field(..., description="True si tiene tope de horario con sus clases")
-    overlapping_blocks: list[OverlappingBlockInfo] = Field(
-        default_factory=list, description="Lista de bloques de clase que colisionan"
-    )
-
-
-class PeriodInfo(BaseModel):
-    """Información del periodo académico consultado."""
-
-    year: int = Field(..., description="Año académico")
-    semester: int = Field(..., description="Semestre académico")
-
-
-class AvailabilityCheckResponse(BaseModel):
-    """Respuesta completa del chequeo de disponibilidad horaria."""
-
-    checked_period: PeriodInfo = Field(..., description="Periodo evaluado")
-    results: list[StaffAvailabilityResult] = Field(
-        default_factory=list, description="Disponibilidad de los laborantes evaluados"
-    )
-    missing_staff_ids: list[int] = Field(
-        default_factory=list, description="IDs de laborantes solicitados no encontrados"
-    )
