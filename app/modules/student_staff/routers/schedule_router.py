@@ -33,13 +33,19 @@ async def get_my_schedule(
 
 
 @router.post(
-    "/upload", response_model=AcademicScheduleResponse, status_code=status.HTTP_201_CREATED
+    "/upload",
+    response_model=AcademicScheduleResponse,
+    status_code=status.HTTP_201_CREATED,
 )
 async def upload_schedule_excel(
-    file: Annotated[UploadFile, File(description="Planilla Excel (.xlsx o .xls) de Intranet")],
+    file: Annotated[
+        UploadFile, File(description="Planilla Excel (.xlsx o .xls) de Intranet")
+    ],
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
-    comments: str | None = Query(None, description="Comentarios opcionales sobre el horario"),
+    comments: str | None = Query(
+        None, description="Comentarios opcionales sobre el horario"
+    ),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:

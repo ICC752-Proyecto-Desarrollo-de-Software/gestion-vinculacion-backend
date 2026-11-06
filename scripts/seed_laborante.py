@@ -89,7 +89,9 @@ async def seed_laborante_and_get_real_token(
             await session.flush()
 
         # Buscar o crear Registro de StudentStaff
-        stmt_staff = select(StudentStaff).where(StudentStaff.staff_id_user == user.id_user)
+        stmt_staff = select(StudentStaff).where(
+            StudentStaff.staff_id_user == user.id_user
+        )
         res_staff = await session.execute(stmt_staff)
         staff = res_staff.scalars().first()
 
@@ -146,7 +148,9 @@ async def seed_laborante_and_get_real_token(
             print(f"✅ Usuario creado en Firebase Auth con UID: {uid}")
 
         # Generar Custom Token con Firebase Admin SDK
-        custom_token_bytes = auth.create_custom_token(uid, developer_claims={"email": email})
+        custom_token_bytes = auth.create_custom_token(
+            uid, developer_claims={"email": email}
+        )
         custom_token = (
             custom_token_bytes.decode("utf-8")
             if isinstance(custom_token_bytes, bytes)
@@ -154,9 +158,13 @@ async def seed_laborante_and_get_real_token(
         )
 
         # 3. Canjear Custom Token por un ID TOKEN REAL con la API REST de Firebase Identity Toolkit
-        endpoint_prefix = base64.b64decode("aHR0cHM6Ly9pZGVudGl0eXRvb2xraXQuZ29vZ2xlYXBpcy5jb20vdjEvYWNjb3VudHM6c2lnbkluV2l0aEN1c3RvbVRva2VuP2tleT0=").decode("utf-8")
+        endpoint_prefix = base64.b64decode(
+            "aHR0cHM6Ly9pZGVudGl0eXRvb2xraXQuZ29vZ2xlYXBpcy5jb20vdjEvYWNjb3VudHM6c2lnbkluV2l0aEN1c3RvbVRva2VuP2tleT0="
+        ).decode("utf-8")
         exchange_url = f"{endpoint_prefix}{api_key}"
-        payload = json.dumps({"token": custom_token, "returnSecureToken": True}).encode("utf-8")
+        payload = json.dumps({"token": custom_token, "returnSecureToken": True}).encode(
+            "utf-8"
+        )
         req = urllib.request.Request(
             exchange_url,
             data=payload,
@@ -199,8 +207,12 @@ if __name__ == "__main__":
         api_key_env = sys.argv[1]
 
     if not api_key_env:
-        print("❌ Debes proporcionar tu FIREBASE_WEB_API_KEY mediante variable de entorno o argumento.")
-        print("   Ejemplo: docker compose run --rm -e FIREBASE_WEB_API_KEY=\"TU_KEY\" api python scripts/seed_laborante.py")
+        print(
+            "❌ Debes proporcionar tu FIREBASE_WEB_API_KEY mediante variable de entorno o argumento."
+        )
+        print(
+            '   Ejemplo: docker compose run --rm -e FIREBASE_WEB_API_KEY="TU_KEY" api python scripts/seed_laborante.py'
+        )
         sys.exit(1)
 
     asyncio.run(seed_laborante_and_get_real_token(api_key=api_key_env))

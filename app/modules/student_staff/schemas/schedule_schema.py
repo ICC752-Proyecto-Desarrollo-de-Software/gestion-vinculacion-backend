@@ -15,7 +15,10 @@ class ClassBlockBase(BaseModel):
         ..., max_length=10, description="Código de la asignatura"
     )
     block_weekday: int = Field(
-        ..., ge=1, le=7, description="Día de la semana según ISO 8601 (1=Lunes, 7=Domingo)"
+        ...,
+        ge=1,
+        le=7,
+        description="Día de la semana según ISO 8601 (1=Lunes, 7=Domingo)",
     )
     block_start_time: time = Field(..., description="Hora de inicio del bloque")
     block_end_time: time = Field(..., description="Hora de término del bloque")
@@ -24,7 +27,9 @@ class ClassBlockBase(BaseModel):
     def validate_time_range(self) -> ClassBlockBase:
         """Valida que la hora de término sea posterior a la hora de inicio."""
         if self.block_end_time <= self.block_start_time:
-            raise ValueError("La hora de término debe ser posterior a la hora de inicio.")
+            raise ValueError(
+                "La hora de término debe ser posterior a la hora de inicio."
+            )
         return self
 
 
@@ -60,7 +65,9 @@ class AcademicScheduleResponse(BaseModel):
 class ScheduleUpdate(BaseModel):
     """Esquema para la actualización manual de bloques del horario (PUT)."""
 
-    schedule_comments: str | None = Field(None, description="Comentarios o notas del horario")
+    schedule_comments: str | None = Field(
+        None, description="Comentarios o notas del horario"
+    )
     blocks: list[ClassBlockCreate] = Field(
         ..., description="Lista completa de bloques que reemplazarán los existentes"
     )

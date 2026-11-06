@@ -74,7 +74,9 @@ class ScheduleService:
 
     async def _get_staff_or_raise(self, email: str):
         """Valida que el usuario tenga un perfil de laborante registrado."""
-        staff = await schedule_repository.get_student_staff_by_email(self.session, email)
+        staff = await schedule_repository.get_student_staff_by_email(
+            self.session, email
+        )
         if not staff:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -101,6 +103,7 @@ class ScheduleService:
         # 2. Probar openpyxl (.xlsx)
         try:
             from openpyxl import load_workbook
+
             wb = load_workbook(filename=io.BytesIO(file_bytes), data_only=True)
             sheet = wb.active
             if sheet:
@@ -114,10 +117,13 @@ class ScheduleService:
         # 3. Probar xlrd (.xls binario legacy) si la librería estuviera presente
         try:
             import xlrd
+
             book = xlrd.open_workbook(file_contents=file_bytes)
             sheet = book.sheet_by_index(0)
             for r in range(sheet.nrows):
-                row_vals = [str(sheet.cell_value(r, c)).strip() for c in range(sheet.ncols)]
+                row_vals = [
+                    str(sheet.cell_value(r, c)).strip() for c in range(sheet.ncols)
+                ]
                 rows.append(row_vals)
             if rows:
                 return rows
@@ -140,7 +146,9 @@ class ScheduleService:
         day_col_map: dict[int, int] = {}
 
         for idx, row in enumerate(rows):
-            row_str = [str(cell).upper().strip() if cell is not None else "" for cell in row]
+            row_str = [
+                str(cell).upper().strip() if cell is not None else "" for cell in row
+            ]
             matched_days = {}
             for col_idx, cell_val in enumerate(row_str):
                 for day_name, day_num in WEEKDAY_MAP.items():
@@ -179,8 +187,12 @@ class ScheduleService:
                 i += 1
                 continue
 
-            col0_cell = str(row[0]).strip() if len(row) > 0 and row[0] is not None else ""
-            col1_cell = str(row[1]).strip() if len(row) > 1 and row[1] is not None else ""
+            col0_cell = (
+                str(row[0]).strip() if len(row) > 0 and row[0] is not None else ""
+            )
+            col1_cell = (
+                str(row[1]).strip() if len(row) > 1 and row[1] is not None else ""
+            )
 
             start_t: time | None = None
             end_t: time | None = None
@@ -196,8 +208,16 @@ class ScheduleService:
                 start_t = time(int(found_times[0][0]), int(found_times[0][1]))
                 if i + 1 < num_rows:
                     next_row = rows[i + 1]
-                    next_c0 = str(next_row[0]).strip() if len(next_row) > 0 and next_row[0] is not None else ""
-                    next_c1 = str(next_row[1]).strip() if len(next_row) > 1 and next_row[1] is not None else ""
+                    next_c0 = (
+                        str(next_row[0]).strip()
+                        if len(next_row) > 0 and next_row[0] is not None
+                        else ""
+                    )
+                    next_c1 = (
+                        str(next_row[1]).strip()
+                        if len(next_row) > 1 and next_row[1] is not None
+                        else ""
+                    )
                     next_times = TIME_PATTERN.findall(next_c0 + " " + next_c1)
                     if len(next_times) >= 1:
                         end_t = time(int(next_times[0][0]), int(next_times[0][1]))
@@ -207,8 +227,16 @@ class ScheduleService:
                 if i + 2 < num_rows:
                     r1 = rows[i + 1]
                     r2 = rows[i + 2]
-                    c1 = (str(r1[0]) if len(r1) > 0 else "") + " " + (str(r1[1]) if len(r1) > 1 else "")
-                    c2 = (str(r2[0]) if len(r2) > 0 else "") + " " + (str(r2[1]) if len(r2) > 1 else "")
+                    c1 = (
+                        (str(r1[0]) if len(r1) > 0 else "")
+                        + " "
+                        + (str(r1[1]) if len(r1) > 1 else "")
+                    )
+                    c2 = (
+                        (str(r2[0]) if len(r2) > 0 else "")
+                        + " "
+                        + (str(r2[1]) if len(r2) > 1 else "")
+                    )
                     t1 = TIME_PATTERN.findall(c1)
                     t2 = TIME_PATTERN.findall(c2)
                     if t1 and t2:
@@ -232,7 +260,11 @@ class ScheduleService:
                 if content_pieces:
                     full_text = "\n".join(content_pieces).strip()
                     if full_text:
-                        lines = [line.strip() for line in full_text.split("\n") if line.strip()]
+                        lines = [
+                            line.strip()
+                            for line in full_text.split("\n")
+                            if line.strip()
+                        ]
                         code = lines[0] if len(lines) > 0 else "Ocupado"
                         name = lines[1] if len(lines) > 1 else code
 
@@ -260,8 +292,12 @@ class ScheduleService:
             if not row or not any(row):
                 continue
             try:
-                subject_name = str(row[0]).strip() if len(row) > 0 and row[0] is not None else ""
-                subject_code = str(row[1]).strip() if len(row) > 1 and row[1] is not None else ""
+                subject_name = (
+                    str(row[0]).strip() if len(row) > 0 and row[0] is not None else ""
+                )
+                subject_code = (
+                    str(row[1]).strip() if len(row) > 1 and row[1] is not None else ""
+                )
                 weekday = int(row[2]) if len(row) > 2 else 1
 
                 start_raw = str(row[3]).strip() if len(row) > 3 else "08:00"
@@ -291,7 +327,9 @@ class ScheduleService:
         self, user: FirebaseUserSchema, year: int, semester: int
     ) -> AcademicScheduleResponse:
         """Obtiene el horario y bloques registrados para el laborante autenticado."""
-        staff = await schedule_repository.get_student_staff_by_email(self.session, user.email)
+        staff = await schedule_repository.get_student_staff_by_email(
+            self.session, user.email
+        )
         if not staff:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

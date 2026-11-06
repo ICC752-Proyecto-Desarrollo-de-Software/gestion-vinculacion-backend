@@ -56,7 +56,9 @@ async def save_or_replace_schedule(
     if schedule:
         # Reemplazo idempotente: Eliminar bloques anteriores
         await session.execute(
-            delete(ClassBlock).where(ClassBlock.block_id_schedule == schedule.id_schedule)
+            delete(ClassBlock).where(
+                ClassBlock.block_id_schedule == schedule.id_schedule
+            )
         )
         if comments is not None:
             schedule.schedule_comments = comments
