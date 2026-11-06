@@ -18,7 +18,14 @@ from app.modules.activities.schemas.activity_schema import (
     ActivityResponse,
     ActivityUpdate,
 )
+from app.modules.activities.schemas.attendance_schema import (
+    ActivityAttendanceBatchUpdateRequest,
+    ActivityAttendanceBatchUpdateResponse,
+    ActivityAttendanceListResponse,
+    AttendanceItemUpdate,
+)
 from app.modules.activities.services.activity_service import ActivityService
+from app.modules.activities.services.attendance_service import AttendanceService
 from app.shared.calendar.services.calendar_service import (
     CalendarService,
     get_calendar_service,
@@ -160,3 +167,42 @@ async def cancel_activity(
     """
     service = ActivityService(db, calendar_service)
     return await service.cancel_activity(activity_id)
+
+
+@router.get(
+    "/{activity_id}/attendance",
+    response_model=ActivityAttendanceListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Consultar asistencia y horas trabajadas de una actividad (Solo Coordinador)",
+)
+async def get_activity_attendance(
+    activity_id: str,
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    db: AsyncSession = Depends(get_db),
+) -> ActivityAttendanceListResponse:
+    """Retorna la lista de laborantes asignados, su asistencia y el cómputo de horas trabajadas.
+
+    Requiere rol de Coordinador.
+    """
+    service = AttendanceService(db)
+    return await service.get_attendance(activity_id)
+
+
+@router.patch(
+    "/{activity_id}/attendance",
+    response_model=ActivityAttendanceBatchUpdateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Registrar o actualizar asistencia por lote de una actividad (Solo Coordinador)",
+)
+async def update_activity_attendance(
+    activity_id: str,
+    data: ActivityAttendanceBatchUpdateRequest | list[AttendanceItemUpdate],
+    coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    db: AsyncSession = Depends(get_db),
+) -> ActivityAttendanceBatchUpdateResponse:
+    """Actualiza atómicamente la asistencia de los laborantes asignados a la actividad.
+
+    Requiere rol de Coordinador.
+    """
+    service = AttendanceService(db)
+    return await service.update_attendance(activity_id, data)
