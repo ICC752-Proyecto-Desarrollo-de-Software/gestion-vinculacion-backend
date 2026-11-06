@@ -57,82 +57,10 @@ class AcademicScheduleResponse(BaseModel):
     )
 
 
-class ScheduleCommentUpdate(BaseModel):
-    """Esquema para actualizar el comentario o nota adicional del horario."""
-
-    schedule_comments: str | None = Field(
-        ..., description="Comentario o nota explicativa del horario"
-    )
-
-
 class ScheduleUpdate(BaseModel):
     """Esquema para la actualización manual de bloques del horario (PUT)."""
 
     schedule_comments: str | None = Field(None, description="Comentarios o notas del horario")
     blocks: list[ClassBlockCreate] = Field(
         ..., description="Lista completa de bloques que reemplazarán los existentes"
-    )
-
-
-class AvailabilityCheckRequest(BaseModel):
-    """Filtros para consultar la disponibilidad horaria de laborantes para una actividad."""
-
-    start_datetime: datetime = Field(..., description="Fecha y hora de inicio del evento")
-    end_datetime: datetime = Field(..., description="Fecha y hora de término del evento")
-    staff_ids: list[int] | None = Field(
-        None, description="Lista opcional de IDs de laborantes a consultar"
-    )
-    degree_id: int | None = Field(
-        None, description="ID de carrera para filtrar laborantes"
-    )
-    faculty_id: int | None = Field(
-        None, description="ID de facultad para filtrar laborantes"
-    )
-    year: int | None = Field(None, description="Año académico (se deduce si no se envía)")
-    semester: int | None = Field(
-        None, description="Semestre académico 1 o 2 (se deduce si no se envía)"
-    )
-
-    @model_validator(mode="after")
-    def validate_datetimes(self) -> AvailabilityCheckRequest:
-        """Valida que la fecha de término sea posterior a la de inicio."""
-        if self.end_datetime <= self.start_datetime:
-            raise ValueError("La fecha de término debe ser posterior a la de inicio.")
-        return self
-
-
-class OverlappingBlockInfo(BaseModel):
-    """Información básica del bloque ocupado que genera traslape."""
-
-    block_subject_name: str = Field(..., description="Nombre de la asignatura")
-    block_subject_code: str = Field(..., description="Código de la asignatura")
-    block_weekday: int = Field(..., description="Día de la semana (1-7)")
-    block_start_time: time = Field(..., description="Hora de inicio del bloque")
-    block_end_time: time = Field(..., description="Hora de término del bloque")
-
-
-class StaffAvailabilityResult(BaseModel):
-    """Resultado individual de disponibilidad para un laborante."""
-
-    staff_id: int = Field(..., description="ID del laborante")
-    user_name: str = Field(..., description="Nombre del laborante")
-    user_lastname: str = Field(..., description="Apellido del laborante")
-    user_email: str = Field(..., description="Correo del laborante")
-    busy: bool = Field(..., description="True si tiene choque de horario, False si está libre")
-    overlapping_blocks: list[OverlappingBlockInfo] = Field(
-        default_factory=list, description="Bloques con los que existe choque horario"
-    )
-
-
-class AvailabilityCheckResponse(BaseModel):
-    """Respuesta consolidada de disponibilidad para la coordinación."""
-
-    checked_period: dict[str, int] = Field(
-        ..., description="Año y semestre consultado {'year': 2026, 'semester': 1}"
-    )
-    results: list[StaffAvailabilityResult] = Field(
-        default_factory=list, description="Lista de disponibilidad por laborante"
-    )
-    missing_staff_ids: list[int] = Field(
-        default_factory=list, description="IDs de laborantes solicitados no encontrados"
     )
