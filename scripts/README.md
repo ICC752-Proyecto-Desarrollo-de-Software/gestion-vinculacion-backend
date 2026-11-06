@@ -98,5 +98,5 @@ Puebla la base de datos PostgreSQL local con los registros necesarios para un la
 ##### Ejecución
 Desde la raíz del proyecto, ejecutar (reemplazando `TU_WEB_API_KEY` por tu clave):
 ```bash
-docker compose run --rm -e FIREBASE_WEB_API_KEY="TU_WEB_API_KEY" -v "$(pwd)/firebase-adminsdk.json:/app/firebase-adminsdk.json" api python scripts/seed_laborante.py
+docker compose run --rm -e FIREBASE_WEB_API_KEY="TU_WEB_API_KEY" -v "$(pwd)/firebase-adminsdk.json:/app/firebase-adminsdk.json" api python -m scripts.seed_laborante
 ```

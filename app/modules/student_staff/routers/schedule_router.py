@@ -1,8 +1,6 @@
-"""Endpoints para la gestión de disponibilidad horaria y horarios de laborantes."""
+"""Router de endpoints REST para la gestión de disponibilidad horaria de laborantes."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
@@ -12,121 +10,141 @@ from app.modules.student_staff.schemas.schedule_schema import (
     AcademicScheduleResponse,
     AvailabilityCheckRequest,
     AvailabilityCheckResponse,
-    ScheduleCommentUpdate,
+    CommentUpdate,
     ScheduleUpdate,
 )
 from app.modules.student_staff.services.schedule_service import ScheduleService
 
-router = APIRouter(prefix="/availability", tags=["Laborantes - Disponibilidad Horaria"])
+router = APIRouter(
+    prefix="/student-staff",
+    tags=["Laborantes - Disponibilidad Horaria"],
+)
 
 
-@router.get("", response_model=AcademicScheduleResponse, status_code=status.HTTP_200_OK)
-async def get_my_schedule(
+@router.get(
+    "/availability",
+    response_model=AcademicScheduleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Consultar disponibilidad/horario del laborante autenticado",
+)
+async def get_my_availability(
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Obtiene el horario y bloques registrados del laborante autenticado para un periodo."""
+    """Retorna los bloques de horario ocupados del laborante para el periodo especificado."""
     service = ScheduleService(db)
     return await service.get_my_schedule(user, year, semester)
 
 
 @router.post(
-    "/upload",
+    "/availability/upload",
     response_model=AcademicScheduleResponse,
     status_code=status.HTTP_201_CREATED,
+    summary="Cargar horario académico mediante archivo Excel (.xlsx / .xls)",
 )
-async def upload_schedule_excel(
-    file: Annotated[
-        UploadFile, File(description="Planilla Excel (.xlsx o .xls) de Intranet")
-    ],
-    year: int = Query(..., description="Año académico (ej: 2026)"),
-    semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
-    comments: str | None = Query(
-        None, description="Comentarios opcionales sobre el horario"
+async def upload_availability_excel(
+    year: int = Form(..., description="Año académico (ej: 2026)"),
+    semester: int = Form(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
+    comments: str | None = Form(None, description="Comentarios opcionales"),
+    file: UploadFile = File(
+        ..., description="Archivo de horario en formato .xlsx o .xls"
     ),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Procesa y almacena la disponibilidad extraída de la planilla Excel de un laborante."""
+    """Procesa el Excel/HTML de horario, extrae los bloques y reemplaza registros previos del periodo."""
     service = ScheduleService(db)
     return await service.upload_schedule_excel(user, file, year, semester, comments)
 
 
-@router.put("", response_model=AcademicScheduleResponse, status_code=status.HTTP_200_OK)
-async def update_my_schedule(
-    body: ScheduleUpdate,
+@router.put(
+    "/availability",
+    response_model=AcademicScheduleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reemplazar/actualizar bloques de horario del periodo",
+)
+async def update_availability(
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
+    payload: ScheduleUpdate = ...,
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Permite al laborante actualizar manualmente sus bloques de clases ocupadas."""
+    """Actualiza manualmente la lista de bloques de horario garantizando consistencia e idempotencia."""
     service = ScheduleService(db)
     return await service.update_my_schedule(
-        user, year, semester, body.blocks, body.schedule_comments
+        user, year, semester, payload.blocks, payload.schedule_comments
     )
 
 
 @router.patch(
-    "/comment", response_model=AcademicScheduleResponse, status_code=status.HTTP_200_OK
+    "/availability/comment",
+    response_model=AcademicScheduleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Actualizar únicamente el comentario u observaciones del horario",
 )
-async def update_schedule_comment(
-    body: ScheduleCommentUpdate,
+async def update_availability_comment(
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
+    payload: CommentUpdate = ...,
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Permite al laborante modificar o agregar una nota/comentario a su horario."""
+    """Modifica la nota/comentario asignado al horario sin alterar los bloques de clase."""
     service = ScheduleService(db)
-    return await service.update_schedule_comment(
-        user, year, semester, body.schedule_comments
+    return await service.update_schedule_comments_only(
+        user, year, semester, payload.schedule_comments
     )
 
 
 @router.delete(
-    "/comment", response_model=AcademicScheduleResponse, status_code=status.HTTP_200_OK
+    "/availability/comment",
+    response_model=AcademicScheduleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Eliminar el comentario del horario (dejar en null)",
 )
-async def delete_schedule_comment(
+async def delete_availability_comment(
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Permite al laborante eliminar el comentario o nota de su horario."""
+    """Limpia el comentario del horario del laborante autenticado dejándolo en null."""
     service = ScheduleService(db)
-    return await service.update_schedule_comment(user, year, semester, None)
+    return await service.delete_schedule_comments(user, year, semester)
 
 
 @router.get(
-    "/staff/{staff_id}",
+    "/availability/staff/{staff_id}",
     response_model=AcademicScheduleResponse,
     status_code=status.HTTP_200_OK,
+    summary="Consultar horario y disponibilidad de un laborante por ID (Coordinador)",
 )
-async def get_schedule_by_staff_id(
+async def get_staff_availability_by_id(
     staff_id: int,
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
-    _: FirebaseUserSchema = Depends(coordinator_guard),
+    user: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Permite a la Coordinación consultar el horario registrado de cualquier laborante."""
+    """Permite a un coordinador visualizar el horario completo y comentarios de un laborante."""
     service = ScheduleService(db)
     return await service.get_schedule_by_staff_id(staff_id, year, semester)
 
 
 @router.post(
-    "/check",
+    "/availability/check",
     response_model=AvailabilityCheckResponse,
     status_code=status.HTTP_200_OK,
+    summary="Verificación masiva de disponibilidad y traslapes de horario (Coordinador)",
 )
-async def check_availability(
-    body: AvailabilityCheckRequest,
-    _: FirebaseUserSchema = Depends(coordinator_guard),
+async def check_batch_availability(
+    payload: AvailabilityCheckRequest,
+    user: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AvailabilityCheckResponse:
-    """Permite a la Coordinación comprobar qué laborantes están disponibles para una actividad."""
+    """Verifica en lote la disponibilidad de laborantes para un rango de fecha/hora dado."""
     service = ScheduleService(db)
-    return await service.check_availability(body)
+    return await service.check_batch_availability(payload)

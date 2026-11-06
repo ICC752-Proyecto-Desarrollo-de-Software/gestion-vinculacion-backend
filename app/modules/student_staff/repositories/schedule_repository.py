@@ -1,5 +1,7 @@
 """Repositorio de acceso a datos para la disponibilidad y horarios de laborantes."""
 
+from collections.abc import Sequence
+
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -50,11 +52,9 @@ async def save_or_replace_schedule(
     comments: str | None = None,
 ) -> AcademicSchedule:
     """Persiste el horario e implementa la regla de reemplazo idempotente de bloques existentes."""
-    # 1. Buscar si ya existe un registro de horario para el semestre/año
     schedule = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
 
     if schedule:
-        # Reemplazo idempotente: Eliminar bloques anteriores
         await session.execute(
             delete(ClassBlock).where(
                 ClassBlock.block_id_schedule == schedule.id_schedule
@@ -63,7 +63,6 @@ async def save_or_replace_schedule(
         if comments is not None:
             schedule.schedule_comments = comments
     else:
-        # Crear nuevo registro de horario
         schedule = AcademicSchedule(
             schedule_id_staff=staff_id,
             schedule_year=year,
@@ -71,9 +70,8 @@ async def save_or_replace_schedule(
             schedule_comments=comments,
         )
         session.add(schedule)
-        await session.flush()  # Obtener id_schedule asignado por la BD
+        await session.flush()
 
-    # 2. Insertar los nuevos bloques
     new_blocks = [
         ClassBlock(
             block_id_schedule=schedule.id_schedule,
@@ -88,7 +86,57 @@ async def save_or_replace_schedule(
     session.add_all(new_blocks)
 
     await session.commit()
-    # Recargar con la relación actualizada
+
+    # CRUCIAL: Invalidar la memoria caché de SQLAlchemy para forzar la recarga de class_blocks
+    session.expire(schedule)
+
     res = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
     assert res is not None
     return res
+
+
+async def update_schedule_comments_only(
+    session: AsyncSession,
+    staff_id: int,
+    year: int,
+    semester: int,
+    comments: str | None,
+) -> AcademicSchedule | None:
+    """Actualiza únicamente las notas/comentarios de un horario registrado."""
+    schedule = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
+    if not schedule:
+        return None
+
+    schedule.schedule_comments = comments
+    await session.commit()
+    session.expire(schedule)
+    return await get_schedule_by_staff_and_period(session, staff_id, year, semester)
+
+
+async def get_staff_members_by_filters(
+    session: AsyncSession,
+    staff_ids: list[int] | None = None,
+    degree_ids: list[int] | None = None,
+    faculty_ids: list[int] | None = None,
+) -> tuple[Sequence[StudentStaff], list[int]]:
+    """Obtiene perfiles de laborantes según filtros y lista IDs no encontrados."""
+    stmt = select(StudentStaff).options(selectinload(StudentStaff.user))
+    filters = []
+
+    if staff_ids:
+        filters.append(StudentStaff.id_staff.in_(staff_ids))
+    if degree_ids:
+        filters.append(StudentStaff.staff_id_degree.in_(degree_ids))
+
+    if filters:
+        stmt = stmt.where(*filters)
+
+    res = await session.execute(stmt)
+    staff_list = res.scalars().all()
+
+    missing_ids: list[int] = []
+    if staff_ids:
+        found_ids = {s.id_staff for s in staff_list}
+        missing_ids = [sid for sid in staff_ids if sid not in found_ids]
+
+    return staff_list, missing_ids

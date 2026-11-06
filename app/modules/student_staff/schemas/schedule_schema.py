@@ -1,12 +1,14 @@
-"""Esquemas Pydantic para la gestión de horarios académicos y bloques de clase."""
+"""Esquemas Pydantic para el módulo de disponibilidad horaria de laborantes."""
 
 from datetime import datetime, time
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ClassBlockBase(BaseModel):
-    """Campos base de un bloque de clase ocupado."""
+    """Esquema base para un bloque de clase."""
+
+    model_config = ConfigDict(from_attributes=True)
 
     block_subject_name: str = Field(
         ..., max_length=100, description="Nombre de la asignatura"
@@ -15,59 +17,108 @@ class ClassBlockBase(BaseModel):
         ..., max_length=10, description="Código de la asignatura"
     )
     block_weekday: int = Field(
-        ...,
-        ge=1,
-        le=7,
-        description="Día de la semana según ISO 8601 (1=Lunes, 7=Domingo)",
+        ..., ge=1, le=7, description="Día de la semana (1: Lunes, 7: Domingo)"
     )
-    block_start_time: time = Field(..., description="Hora de inicio del bloque")
-    block_end_time: time = Field(..., description="Hora de término del bloque")
-
-    @model_validator(mode="after")
-    def validate_time_range(self) -> ClassBlockBase:
-        """Valida que la hora de término sea posterior a la hora de inicio."""
-        if self.block_end_time <= self.block_start_time:
-            raise ValueError(
-                "La hora de término debe ser posterior a la hora de inicio."
-            )
-        return self
+    block_start_time: time = Field(..., description="Hora de inicio")
+    block_end_time: time = Field(..., description="Hora de término")
 
 
 class ClassBlockCreate(ClassBlockBase):
-    """Esquema de creación para un bloque de clase."""
+    """Esquema para la creación de un bloque de clase."""
 
 
 class ClassBlockResponse(ClassBlockBase):
-    """Esquema de respuesta para un bloque de clase registrado."""
+    """Esquema de respuesta para un bloque de clase."""
 
-    model_config = ConfigDict(from_attributes=True)
-
-    id_block: int = Field(..., description="Identificador único del bloque")
-    block_id_schedule: int = Field(..., description="ID del horario académico asociado")
+    id_block: int
+    block_id_schedule: int
 
 
 class AcademicScheduleResponse(BaseModel):
-    """Respuesta con el horario académico completo del laborante y sus bloques."""
+    """Esquema de respuesta del horario académico completo."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    id_schedule: int = Field(..., description="ID único del horario")
-    schedule_id_staff: int = Field(..., description="ID del laborante asociado")
-    schedule_semester: int = Field(..., description="Semestre académico (1 o 2)")
-    schedule_year: int = Field(..., description="Año académico (ej: 2026)")
-    schedule_uploaded_at: datetime = Field(..., description="Fecha y hora de carga")
-    schedule_comments: str | None = Field(None, description="Comentarios adicionales")
-    class_blocks: list[ClassBlockResponse] = Field(
-        default_factory=list, description="Lista de bloques de clase ocupados"
-    )
+    id_schedule: int
+    schedule_id_staff: int
+    schedule_semester: int
+    schedule_year: int
+    schedule_uploaded_at: datetime
+    schedule_comments: str | None = None
+    class_blocks: list[ClassBlockResponse] = Field(default_factory=list)
 
 
 class ScheduleUpdate(BaseModel):
-    """Esquema para la actualización manual de bloques del horario (PUT)."""
+    """Esquema para la actualización manual del horario."""
+
+    schedule_comments: str | None = None
+    blocks: list[ClassBlockCreate] = Field(default_factory=list)
+
+
+class CommentUpdate(BaseModel):
+    """Esquema para la actualización parcial del comentario del horario."""
 
     schedule_comments: str | None = Field(
-        None, description="Comentarios o notas del horario"
+        None, description="Comentario o nota sobre la disponibilidad"
     )
-    blocks: list[ClassBlockCreate] = Field(
-        ..., description="Lista completa de bloques que reemplazarán los existentes"
+
+
+class AvailabilityCheckRequest(BaseModel):
+    """Esquema para la solicitud de verificación masiva de disponibilidad."""
+
+    start_datetime: datetime = Field(
+        ..., description="Fecha y hora de inicio de la actividad"
     )
+    end_datetime: datetime = Field(
+        ..., description="Fecha y hora de término de la actividad"
+    )
+    staff_ids: list[int] | None = Field(
+        None, description="Filtro opcional por IDs de laborantes"
+    )
+    degree_ids: list[int] | None = Field(
+        None, description="Filtro opcional por IDs de carrera"
+    )
+    faculty_ids: list[int] | None = Field(
+        None, description="Filtro opcional por IDs de facultad"
+    )
+    year: int | None = Field(
+        None, description="Año académico opcional (por defecto año de start_datetime)"
+    )
+    semester: int | None = Field(
+        None, description="Semestre académico opcional (por defecto según fecha)"
+    )
+
+
+class OverlappingBlockInfo(BaseModel):
+    """Información del bloque que genera traslape."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    block_subject_name: str
+    block_subject_code: str
+    block_weekday: int
+    block_start_time: time
+    block_end_time: time
+
+
+class StaffAvailabilityResult(BaseModel):
+    """Resultado de disponibilidad para un laborante en la verificación masiva."""
+
+    id_staff: int
+    staff_name: str | None = None
+    staff_email: str | None = None
+    is_busy: bool = Field(
+        ..., description="True si presenta al menos un traslape en el rango solicitado"
+    )
+    overlapping_blocks: list[OverlappingBlockInfo] = Field(default_factory=list)
+
+
+class AvailabilityCheckResponse(BaseModel):
+    """Respuesta de la verificación masiva de disponibilidad."""
+
+    start_datetime: datetime
+    end_datetime: datetime
+    year: int
+    semester: int
+    results: list[StaffAvailabilityResult] = Field(default_factory=list)
+    missing_staff_ids: list[int] = Field(default_factory=list)
