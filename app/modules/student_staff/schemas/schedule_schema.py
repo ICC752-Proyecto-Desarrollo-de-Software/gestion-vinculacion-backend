@@ -1,7 +1,6 @@
 """Esquemas Pydantic para la gestión de horarios académicos y disponibilidad de laborantes."""
 
-from datetime import date, datetime, time
-
+from datetime import datetime, time
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -67,46 +66,33 @@ class ScheduleUpdate(BaseModel):
 
 
 class ScheduleCommentUpdate(BaseModel):
-    """Esquema para actualizar únicamente el comentario del horario (PATCH)."""
+    """Esquema para crear/modificar únicamente el comentario del horario (PATCH)."""
 
     schedule_comments: str | None = Field(
-        None, description="Nota o comentario sobre la disponibilidad"
-    )
-
-
-class OverlappingBlockInfo(BaseModel):
-    """Información de un bloque de clase que genera tope de horario."""
-
-    block_subject_name: str = Field(..., description="Nombre de la asignatura")
-    block_subject_code: str = Field(..., description="Código de la asignatura")
-    block_weekday: int = Field(..., description="Día de la semana (1=Lunes..7=Domingo)")
-    block_start_time: time = Field(..., description="Hora de inicio del bloque")
-    block_end_time: time = Field(..., description="Hora de término del bloque")
-
-
-class StaffAvailabilityResult(BaseModel):
-    """Resultado del chequeo de disponibilidad para un laborante en particular."""
-
-    staff_id: int = Field(..., description="ID del laborante")
-    user_name: str = Field(..., description="Nombre del usuario")
-    user_lastname: str = Field(..., description="Apellido del usuario")
-    user_email: str = Field(..., description="Correo institucional")
-    busy: bool = Field(..., description="Indica si posee clases ocupadas en ese horario")
-    overlapping_blocks: list[OverlappingBlockInfo] = Field(
-        default_factory=list, description="Lista de bloques que se traslapan"
+        ..., description="Comentario o nota para el horario del periodo"
     )
 
 
 class AvailabilityCheckRequest(BaseModel):
-    """Cuerpo de solicitud para verificar disponibilidad de laborantes (POST /check)."""
+    """Petición para consultar disponibilidad masiva de laborantes en un rango de fecha/hora."""
 
-    start_datetime: datetime = Field(..., description="Fecha y hora de inicio del evento/actividad")
-    end_datetime: datetime = Field(..., description="Fecha y hora de término del evento/actividad")
-    staff_ids: list[int] | None = Field(None, description="Lista opcional de IDs de laborantes")
-    degree_id: int | None = Field(None, description="Filtrar por ID de carrera")
-    faculty_id: int | None = Field(None, description="Filtrar por ID de facultad")
-    year: int | None = Field(None, description="Año académico (opcional, se deduce de start_datetime)")
-    semester: int | None = Field(None, description="Semestre académico (opcional, se deduce de start_datetime)")
+    start_datetime: datetime = Field(..., description="Fecha y hora de inicio de la actividad")
+    end_datetime: datetime = Field(..., description="Fecha y hora de término de la actividad")
+    staff_ids: list[int] | None = Field(
+        None, description="Lista opcional de IDs de laborantes a consultar"
+    )
+    degree_id: int | None = Field(
+        None, description="ID de carrera opcional para filtrar laborantes"
+    )
+    faculty_id: int | None = Field(
+        None, description="ID de facultad opcional para filtrar laborantes"
+    )
+    year: int | None = Field(
+        None, description="Año académico (se deduce de start_datetime si es None)"
+    )
+    semester: int | None = Field(
+        None, description="Semestre académico 1 o 2 (se deduce de start_datetime si es None)"
+    )
 
     @model_validator(mode="after")
     def validate_datetimes(self) -> AvailabilityCheckRequest:
@@ -116,13 +102,43 @@ class AvailabilityCheckRequest(BaseModel):
         return self
 
 
-class AvailabilityCheckResponse(BaseModel):
-    """Respuesta con los resultados del chequeo de disponibilidad para actividades."""
+class OverlappingBlockInfo(BaseModel):
+    """Detalle de un bloque de clase que choca con el horario consultado."""
 
-    checked_period: dict[str, int] = Field(..., description="Año y semestre evaluados")
+    block_subject_name: str = Field(..., description="Nombre del ramo")
+    block_subject_code: str = Field(..., description="Código del ramo")
+    block_weekday: int = Field(..., description="Día de la semana (1-7)")
+    block_start_time: time = Field(..., description="Hora inicio clase")
+    block_end_time: time = Field(..., description="Hora fin clase")
+
+
+class StaffAvailabilityResult(BaseModel):
+    """Resultado de disponibilidad para un laborante en particular."""
+
+    staff_id: int = Field(..., description="ID del laborante")
+    user_name: str = Field(..., description="Nombre del laborante")
+    user_lastname: str = Field(..., description="Apellido del laborante")
+    user_email: str = Field(..., description="Correo del laborante")
+    busy: bool = Field(..., description="True si tiene tope de horario con sus clases")
+    overlapping_blocks: list[OverlappingBlockInfo] = Field(
+        default_factory=list, description="Lista de bloques de clase que colisionan"
+    )
+
+
+class PeriodInfo(BaseModel):
+    """Información del periodo académico consultado."""
+
+    year: int = Field(..., description="Año académico")
+    semester: int = Field(..., description="Semestre académico")
+
+
+class AvailabilityCheckResponse(BaseModel):
+    """Respuesta completa del chequeo de disponibilidad horaria."""
+
+    checked_period: PeriodInfo = Field(..., description="Periodo evaluado")
     results: list[StaffAvailabilityResult] = Field(
-        default_factory=list, description="Disponibilidad por laborante"
+        default_factory=list, description="Disponibilidad de los laborantes evaluados"
     )
     missing_staff_ids: list[int] = Field(
-        default_factory=list, description="IDs de laborantes consultados no encontrados"
+        default_factory=list, description="IDs de laborantes solicitados no encontrados"
     )

@@ -42,17 +42,17 @@ async def get_my_availability(
     "/availability/upload",
     response_model=AcademicScheduleResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Cargar horario académico mediante archivo Excel (.xlsx o .xls de Intranet)",
+    summary="Cargar horario académico mediante archivo Excel (.xlsx)",
 )
 async def upload_availability_excel(
     year: int = Form(..., description="Año académico (ej: 2026)"),
     semester: int = Form(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     comments: str | None = Form(None, description="Comentarios opcionales"),
-    file: UploadFile = File(..., description="Archivo de horario (.xlsx o .xls)"),
+    file: UploadFile = File(..., description="Archivo de horario en formato .xlsx o .xls"),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Procesa la planilla de horario, extrae los bloques y reemplaza registros previos del periodo."""
+    """Procesa el Excel de horario, extrae los bloques y reemplaza registros previos del periodo."""
     service = ScheduleService(db)
     return await service.upload_schedule_excel(user, file, year, semester, comments)
 
@@ -90,9 +90,9 @@ async def update_availability_comment(
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Modifica únicamente la nota o comentario asignado al horario del periodo."""
+    """Permite crear o modificar únicamente la nota/comentario del horario para un periodo."""
     service = ScheduleService(db)
-    return await service.update_my_schedule_comment(
+    return await service.update_my_comment(
         user, year, semester, payload.schedule_comments
     )
 
@@ -109,40 +109,40 @@ async def delete_availability_comment(
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Elimina/limpia el comentario asociado al horario del periodo."""
+    """Elimina el comentario asignándole un valor nulo (null)."""
     service = ScheduleService(db)
-    return await service.update_my_schedule_comment(user, year, semester, None)
+    return await service.delete_my_comment(user, year, semester)
 
 
 @router.get(
     "/availability/staff/{staff_id}",
     response_model=AcademicScheduleResponse,
     status_code=status.HTTP_200_OK,
-    summary="Consultar horario de un laborante específico (Uso exclusivo Coordinación)",
+    summary="Consultar horario de un laborante específico (Coordinación)",
 )
-async def get_staff_availability_by_id(
+async def get_staff_availability_by_coordinator(
     staff_id: int,
     year: int = Query(..., description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     user: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AcademicScheduleResponse:
-    """Permite a la Coordinación consultar la grilla horaria de un laborante específico."""
+    """Permite a la coordinación obtener el horario completo y comentarios de un laborante."""
     service = ScheduleService(db)
-    return await service.get_staff_schedule_by_id(staff_id, year, semester)
+    return await service.get_schedule_by_staff_id(staff_id, year, semester)
 
 
 @router.post(
     "/availability/check",
     response_model=AvailabilityCheckResponse,
     status_code=status.HTTP_200_OK,
-    summary="Verificar disponibilidad y traslapes de laborantes para actividades (Uso exclusivo Coordinación)",
+    summary="Verificar disponibilidad masiva de laborantes para una actividad (Coordinación)",
 )
-async def check_staff_availability(
-    payload: AvailabilityCheckRequest,
+async def check_availability_for_activity(
+    payload: AvailabilityCheckRequest = ...,
     user: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
 ) -> AvailabilityCheckResponse:
-    """Verifica si un conjunto de laborantes o carreras tienen clases ocupadas en un rango de fecha/hora."""
+    """Verifica si laborantes específicos o por carrera/facultad tienen topes de clases en un rango horario."""
     service = ScheduleService(db)
     return await service.check_staff_availability(payload)

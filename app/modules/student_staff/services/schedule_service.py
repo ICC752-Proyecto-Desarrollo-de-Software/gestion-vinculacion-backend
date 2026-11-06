@@ -1,9 +1,9 @@
 """Servicio de negocio para la gestión de disponibilidad horaria y parseo de horarios."""
 
-from datetime import time
-from html.parser import HTMLParser
 import io
 import re
+from datetime import datetime, time
+from html.parser import HTMLParser
 
 from fastapi import HTTPException, UploadFile, status
 from loguru import logger
@@ -17,6 +17,7 @@ from app.modules.student_staff.schemas.schedule_schema import (
     AvailabilityCheckResponse,
     ClassBlockCreate,
     OverlappingBlockInfo,
+    PeriodInfo,
     StaffAvailabilityResult,
 )
 
@@ -92,17 +93,15 @@ class ScheduleService:
         content_str = ""
         try:
             content_str = file_bytes.decode("utf-8", errors="ignore")
-        except (UnicodeDecodeError, ValueError) as err:
-            logger.warning(f"No se pudo decodificar contenido como UTF-8: {err}")
+        except (UnicodeDecodeError, TypeError) as err:
+            logger.warning(f"Error al decodificar bytes como utf-8: {err}")
 
-        # 1. Detectar si es exportación de tabla HTML (Intranet UFRO suele guardar HTML con extensión .xls)
         if "<table" in content_str.lower() or "<tr" in content_str.lower():
             parser = UFROHTMLTableParser()
             parser.feed(content_str)
             if parser.rows:
                 return parser.rows
 
-        # 2. Probar openpyxl (.xlsx)
         try:
             from openpyxl import load_workbook
             wb = load_workbook(filename=io.BytesIO(file_bytes), data_only=True)
@@ -112,10 +111,9 @@ class ScheduleService:
                     rows.append([str(c).strip() if c is not None else "" for c in r])
                 if rows:
                     return rows
-        except (ImportError, ValueError, KeyError) as err:
-            logger.debug(f"Openpyxl no pudo procesar el archivo: {err}")
+        except (ImportError, ValueError, KeyError, TypeError) as err:
+            logger.debug(f"Intento de lectura openpyxl no aplicable: {err}")
 
-        # 3. Probar xlrd (.xls binario legacy) si la librería estuviera presente
         try:
             import xlrd
             book = xlrd.open_workbook(file_contents=file_bytes)
@@ -125,8 +123,8 @@ class ScheduleService:
                 rows.append(row_vals)
             if rows:
                 return rows
-        except (ImportError, ValueError, KeyError) as err:
-            logger.debug(f"xlrd no pudo procesar el archivo: {err}")
+        except (ImportError, ValueError, KeyError, TypeError) as err:
+            logger.debug(f"Intento de lectura xlrd no aplicable: {err}")
 
         return rows
 
@@ -139,7 +137,6 @@ class ScheduleService:
                 detail="El archivo proporcionado no contiene datos de horario válidos.",
             )
 
-        # Buscar encabezados de días para detectar grilla de Intranet UFRO
         header_row_idx = -1
         day_col_map: dict[int, int] = {}
 
@@ -250,7 +247,7 @@ class ScheduleService:
                                 )
                             )
                         except (ValueError, TypeError) as err:
-                            logger.warning(f"Error instanciando bloque de clase: {err}")
+                            logger.warning(f"Error al crear ClassBlockCreate: {err}")
 
             i += rows_in_block
 
@@ -286,7 +283,7 @@ class ScheduleService:
                     )
                 )
             except (ValueError, TypeError, IndexError) as err:
-                logger.warning(f"Fila omitida por formato no válido: {err}")
+                logger.warning(f"Error parseando fila plana: {err}")
                 continue
         return blocks
 
@@ -303,6 +300,22 @@ class ScheduleService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No existe un horario registrado para el periodo {year}-{semester}.",
+            )
+
+        return AcademicScheduleResponse.model_validate(schedule)
+
+    async def get_schedule_by_staff_id(
+        self, staff_id: int, year: int, semester: int
+    ) -> AcademicScheduleResponse:
+        """Obtiene el horario completo de un laborante específico (para uso de la coordinación)."""
+        schedule = await schedule_repository.get_schedule_by_staff_and_period(
+            self.session, staff_id, year, semester
+        )
+
+        if not schedule:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No se encontró horario para el laborante ID {staff_id} en {year}-{semester}.",
             )
 
         return AcademicScheduleResponse.model_validate(schedule)
@@ -348,60 +361,50 @@ class ScheduleService:
         )
         return AcademicScheduleResponse.model_validate(updated_schedule)
 
-    async def update_my_schedule_comment(
+    async def update_my_comment(
         self,
         user: FirebaseUserSchema,
         year: int,
         semester: int,
         comments: str | None,
     ) -> AcademicScheduleResponse:
-        """Actualiza únicamente el comentario del horario del laborante autenticado."""
+        """Actualiza el comentario del horario del laborante para el periodo especificado."""
         staff = await self._get_staff_or_raise(user.email)
         updated_schedule = await schedule_repository.update_schedule_comment(
             self.session, staff.id_staff, year, semester, comments
         )
-
         if not updated_schedule:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No existe un horario registrado para el periodo {year}-{semester} para agregar comentarios.",
+                detail=f"No existe un horario para registrar comentarios en el periodo {year}-{semester}.",
             )
-
         return AcademicScheduleResponse.model_validate(updated_schedule)
 
-    async def get_staff_schedule_by_id(
-        self, staff_id: int, year: int, semester: int
+    async def delete_my_comment(
+        self,
+        user: FirebaseUserSchema,
+        year: int,
+        semester: int,
     ) -> AcademicScheduleResponse:
-        """Permite a la Coordinación obtener el horario de un laborante específico."""
-        staff = await schedule_repository.get_student_staff_by_id(self.session, staff_id)
-        if not staff:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"No existe un laborante registrado con ID {staff_id}.",
-            )
-
-        schedule = await schedule_repository.get_schedule_by_staff_and_period(
-            self.session, staff_id, year, semester
-        )
-        if not schedule:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"El laborante ID {staff_id} no posee horario registrado para {year}-{semester}.",
-            )
-
-        return AcademicScheduleResponse.model_validate(schedule)
+        """Elimina el comentario del horario del laborante para el periodo especificado."""
+        return await self.update_my_comment(user, year, semester, None)
 
     async def check_staff_availability(
         self, payload: AvailabilityCheckRequest
     ) -> AvailabilityCheckResponse:
-        """Verifica en lote la disponibilidad de laborantes para un rango de fecha/hora."""
-        year = payload.year or payload.start_datetime.year
-        semester = payload.semester or (1 if payload.start_datetime.month <= 7 else 2)
-        weekday = payload.start_datetime.isoweekday()  # 1=Lunes..7=Domingo
+        """Verifica masivamente si un conjunto de laborantes tiene disponibilidad horaria."""
+        year = payload.year
+        semester = payload.semester
+
+        if year is None or semester is None:
+            year = payload.start_datetime.year
+            semester = 1 if payload.start_datetime.month <= 6 else 2
+
+        weekday = payload.start_datetime.isoweekday()
         start_t = payload.start_datetime.time()
         end_t = payload.end_datetime.time()
 
-        staff_list = await schedule_repository.get_staff_members_by_filters(
+        staff_list = await schedule_repository.get_staff_list_by_filters(
             self.session,
             staff_ids=payload.staff_ids,
             degree_id=payload.degree_id,
@@ -409,11 +412,9 @@ class ScheduleService:
         )
 
         found_ids = {s.id_staff for s in staff_list}
-        missing_ids = (
-            [sid for sid in payload.staff_ids if sid not in found_ids]
-            if payload.staff_ids
-            else []
-        )
+        missing_ids = []
+        if payload.staff_ids:
+            missing_ids = [sid for sid in payload.staff_ids if sid not in found_ids]
 
         results: list[StaffAvailabilityResult] = []
 
@@ -423,38 +424,40 @@ class ScheduleService:
             )
 
             overlapping_blocks: list[OverlappingBlockInfo] = []
+
             if schedule and schedule.class_blocks:
                 for block in schedule.class_blocks:
-                    if block.block_weekday == weekday:
-                        # Detección de solapamiento horario: (start1 < end2) and (end1 > start2)
-                        if block.block_start_time < end_t and block.block_end_time > start_t:
-                            overlapping_blocks.append(
-                                OverlappingBlockInfo(
-                                    block_subject_name=block.block_subject_name,
-                                    block_subject_code=block.block_subject_code,
-                                    block_weekday=block.block_weekday,
-                                    block_start_time=block.block_start_time,
-                                    block_end_time=block.block_end_time,
-                                )
+                    if (
+                        block.block_weekday == weekday
+                        and block.block_start_time < end_t
+                        and block.block_end_time > start_t
+                    ):
+                        overlapping_blocks.append(
+                            OverlappingBlockInfo(
+                                block_subject_name=block.block_subject_name,
+                                block_subject_code=block.block_subject_code,
+                                block_weekday=block.block_weekday,
+                                block_start_time=block.block_start_time,
+                                block_end_time=block.block_end_time,
                             )
+                        )
 
-            user_name = staff.user.user_name if staff.user else ""
-            user_lastname = staff.user.user_lastname if staff.user else ""
-            user_email = staff.user.user_email if staff.user else ""
+            busy = len(overlapping_blocks) > 0
+            u = staff.user
 
             results.append(
                 StaffAvailabilityResult(
                     staff_id=staff.id_staff,
-                    user_name=user_name,
-                    user_lastname=user_lastname,
-                    user_email=user_email,
-                    busy=len(overlapping_blocks) > 0,
+                    user_name=u.user_name if u else "",
+                    user_lastname=u.user_lastname if u else "",
+                    user_email=u.user_email if u else "",
+                    busy=busy,
                     overlapping_blocks=overlapping_blocks,
                 )
             )
 
         return AvailabilityCheckResponse(
-            checked_period={"year": year, "semester": semester},
+            checked_period=PeriodInfo(year=year, semester=semester),
             results=results,
             missing_staff_ids=missing_ids,
         )
