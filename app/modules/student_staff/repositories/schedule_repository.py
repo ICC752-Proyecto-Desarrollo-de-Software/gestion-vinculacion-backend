@@ -1,6 +1,5 @@
 """Repositorio de acceso a datos para la disponibilidad y horarios de laborantes."""
 
-from collections.abc import Sequence
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
