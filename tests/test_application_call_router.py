@@ -23,6 +23,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     AvailableCallResponse,
     CallApplicationResponse,
     CallCounts,
+    MyActivityResponse,
 )
 
 
@@ -89,6 +90,20 @@ def _available_call_response() -> AvailableCallResponse:
         call_created_at=datetime.now(UTC),
         degree_ids=[1],
         my_status=None,
+    )
+
+
+def _my_activity_response(
+    activity_id: str = "act-001",
+    attended: bool | None = None,
+    call_status: CallStatus | None = CallStatus.OPEN,
+) -> MyActivityResponse:
+    """Construye un DTO de actividad asignada para las respuestas simuladas."""
+    return MyActivityResponse(
+        activity_id=activity_id,
+        assigned_at=datetime.now(UTC),
+        attended=attended,
+        call_status=call_status,
     )
 
 
@@ -268,6 +283,62 @@ def test_list_available_route_not_shadowed_by_call_id(client, student_user):
         MockService.return_value.get_call = AsyncMock()
 
         response = client.get("/api/application-call/available")
+
+        assert response.status_code == 200
+        MockService.return_value.get_call.assert_not_awaited()
+
+
+def test_list_my_activities_success(client, student_user):
+    """GET /my-activities con laborante debe devolver sus actividades asignadas."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.list_my_activities = AsyncMock(
+            return_value=[
+                _my_activity_response("act-001", attended=None),
+                _my_activity_response(
+                    "act-002", attended=True, call_status=CallStatus.CLOSED
+                ),
+                _my_activity_response("act-003", attended=False, call_status=None),
+            ]
+        )
+
+        response = client.get("/api/application-call/my-activities")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [item["activity_id"] for item in body] == [
+            "act-001",
+            "act-002",
+            "act-003",
+        ]
+        assert [item["call_status"] for item in body] == ["abierta", "cerrada", None]
+        assert [item["attended"] for item in body] == [None, True, False]
+        MockService.return_value.list_my_activities.assert_awaited_once()
+
+
+def test_list_my_activities_requires_auth(client):
+    """GET /my-activities sin token debe ser rechazado por el esquema Bearer."""
+    response = client.get("/api/application-call/my-activities")
+
+    assert response.status_code == 401
+
+
+def test_list_my_activities_route_not_shadowed_by_call_id(client, student_user):
+    """GET /my-activities debe resolverse antes de /{call_id} y no delegar en get_call."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    with patch(
+        "app.modules.application_call.routers.application_call_router.ApplicationCallService"
+    ) as MockService:
+        MockService.return_value.list_my_activities = AsyncMock(return_value=[])
+        MockService.return_value.get_call = AsyncMock()
+
+        response = client.get("/api/application-call/my-activities")
 
         assert response.status_code == 200
         MockService.return_value.get_call.assert_not_awaited()

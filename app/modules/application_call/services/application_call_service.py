@@ -50,6 +50,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     ConfirmSelectionRequest,
     DirectAssignmentRequest,
     EligibleStaffResponse,
+    MyActivityResponse,
     StaffForAssignmentResponse,
 )
 from app.modules.student_staff.models.student_staff_model import (
@@ -587,6 +588,36 @@ class ApplicationCallService:
                 my_status=application.application_status if application else None,
             )
             for call, application in rows
+        ]
+
+    async def list_my_activities(
+        self, firebase_user: FirebaseUserSchema
+    ) -> list[MyActivityResponse]:
+        """Lista las actividades en las que el laborante autenticado está asignado.
+
+        Args:
+            firebase_user (FirebaseUserSchema): Laborante autenticado.
+
+        Returns:
+            list[MyActivityResponse]: Participaciones ordenadas por fecha de
+                asignación descendente. `call_status` es None cuando la
+                asignación fue directa y la actividad no tiene convocatoria.
+
+        Raises:
+            HTTPException: 403 si no tiene perfil de laborante aprobado.
+        """
+        staff = await self._resolve_staff_or_403(firebase_user)
+        rows = await application_call_repository.list_activity_staff_by_staff(
+            self.session, staff.id_staff
+        )
+        return [
+            MyActivityResponse(
+                activity_id=participation.act_staff_id_activity,
+                assigned_at=participation.act_staff_assigned_at,
+                attended=participation.act_staff_attended,
+                call_status=call_status,
+            )
+            for participation, call_status in rows
         ]
 
     async def get_call(self, call_id: int) -> ApplicationCallResponse:

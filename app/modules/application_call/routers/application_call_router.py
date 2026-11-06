@@ -20,6 +20,7 @@ from app.modules.application_call.schemas.application_call_schema import (
     CallApplicationResponse,
     ConfirmSelectionRequest,
     DirectAssignmentRequest,
+    MyActivityResponse,
     StaffForAssignmentResponse,
 )
 from app.modules.application_call.services.application_call_service import (
@@ -100,6 +101,21 @@ async def list_available_calls(
     """Retorna las convocatorias abiertas visibles para el laborante autenticado."""
     service = ApplicationCallService(db)
     return await service.list_available_calls(student)
+
+
+@router.get(
+    "/my-activities",
+    response_model=list[MyActivityResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Listar actividades asignadas al laborante (Solo Laborante)",
+)
+async def list_my_activities(
+    db: AsyncSession = Depends(get_db),
+    student: FirebaseUserSchema = Depends(student_staff_guard),
+) -> list[MyActivityResponse]:
+    """Retorna las actividades en las que el laborante autenticado está asignado."""
+    service = ApplicationCallService(db)
+    return await service.list_my_activities(student)
 
 
 @router.get(
