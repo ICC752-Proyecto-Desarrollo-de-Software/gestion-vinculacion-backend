@@ -8,6 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_activity_recipients_provider
 from app.auth.guards.auth_guard import auth_guard, coordinator_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
@@ -24,11 +25,18 @@ from app.modules.activities.schemas.attendance_schema import (
     ActivityAttendanceListResponse,
     AttendanceItemUpdate,
 )
-from app.modules.activities.services.activity_service import ActivityService
+from app.modules.activities.services.activity_service import (
+    ActivityRecipientsProvider,
+    ActivityService,
+)
 from app.modules.activities.services.attendance_service import AttendanceService
 from app.shared.calendar.services.calendar_service import (
     CalendarService,
     get_calendar_service,
+)
+from app.shared.notifications.services.notification_service import (
+    NotificationService,
+    get_notification_service,
 )
 
 router = APIRouter(
@@ -141,12 +149,21 @@ async def update_activity(
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
     calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
+    recipients_provider: ActivityRecipientsProvider = Depends(
+        get_activity_recipients_provider
+    ),
 ) -> ActivityResponse:
     """Modifica una actividad en Google Calendar y en PostgreSQL.
 
-    Requiere rol de Coordinador.
+    Requiere rol de Coordinador. Si cambia el horario, notifica por correo.
     """
-    service = ActivityService(db, calendar_service)
+    service = ActivityService(
+        db,
+        calendar_service,
+        notification_service=notification_service,
+        recipients_provider=recipients_provider,
+    )
     return await service.update_activity(activity_id, data)
 
 
@@ -160,12 +177,21 @@ async def cancel_activity(
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
     calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
+    recipients_provider: ActivityRecipientsProvider = Depends(
+        get_activity_recipients_provider
+    ),
 ) -> dict[str, str]:
     """Cancela lógicamente una actividad en PostgreSQL y remueve el evento de Google Calendar.
 
-    Requiere rol de Coordinador.
+    Requiere rol de Coordinador. Notifica por correo a los laborantes de la actividad.
     """
-    service = ActivityService(db, calendar_service)
+    service = ActivityService(
+        db,
+        calendar_service,
+        notification_service=notification_service,
+        recipients_provider=recipients_provider,
+    )
     return await service.cancel_activity(activity_id)
 
 

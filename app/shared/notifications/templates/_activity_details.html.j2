@@ -1,0 +1,16 @@
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:16px 0;font-size:14px;">
+<tr><td colspan="2" style="padding:0 0 8px 0;font-size:17px;font-weight:bold;">{{ activity.title }}</td></tr>
+{% if activity.description %}
+<tr><td colspan="2" style="padding:0 0 8px 0;white-space:pre-line;">{{ activity.description }}</td></tr>
+{% endif %}
+<tr><td style="padding:2px 12px 2px 0;color:#6b7280;">Lugar</td><td>{{ activity.location }}</td></tr>
+<tr><td style="padding:2px 12px 2px 0;color:#6b7280;">Tipo</td><td>{{ activity.activity_type }}</td></tr>
+<tr><td style="padding:2px 12px 2px 0;color:#6b7280;">Inicio</td><td>{{ activity.start_datetime | datetime_es }}</td></tr>
+<tr><td style="padding:2px 12px 2px 0;color:#6b7280;">Fin</td><td>{{ activity.end_datetime | datetime_es }}</td></tr>
+{% if activity.payment is not none %}
+<tr><td style="padding:2px 12px 2px 0;color:#6b7280;">Pago</td><td>{{ activity.payment | clp }}</td></tr>
+{% endif %}
+{% if activity.coordinator_name or activity.coordinator_email %}
+<tr><td style="padding:2px 12px 2px 0;color:#6b7280;">Coordinador</td><td>{{ activity.coordinator_name or "" }}{% if activity.coordinator_email %} ({{ activity.coordinator_email }}){% endif %}</td></tr>
+{% endif %}
+</table>
