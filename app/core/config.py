@@ -1,3 +1,6 @@
+from typing import Self
+
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -25,6 +28,15 @@ class Settings(BaseSettings):
     GOOGLE_CALENDAR_WEBHOOK_SECRET: str = "default_webhook_secret_change_in_production"
     GOOGLE_CALENDAR_WEBHOOK_URL: str | None = None
 
+    # Correo (notificaciones)
+    EMAIL_ENABLED: bool = False
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: SecretStr | None = None
+    MAIL_FROM_NAME: str = "Vinculación Temprana UFRO"
+    FRONTEND_URL: str = "http://localhost:3000"
+
     COORDINATOR_VALID_EMAIL: str = "@ufrontera.cl"
     STUDENT_STAFF_VALID_EMAIL: str = "@ufromail.cl"
 
@@ -33,6 +45,15 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def _check_smtp_when_enabled(self) -> Self:
+        """Exige credenciales SMTP cuando el envío de correos está habilitado."""
+        if self.EMAIL_ENABLED and (not self.SMTP_USER or not self.SMTP_PASSWORD):
+            raise ValueError(
+                "SMTP_USER y SMTP_PASSWORD son obligatorios cuando EMAIL_ENABLED es verdadero"
+            )
+        return self
 
     @property
     def database_url(self) -> URL:

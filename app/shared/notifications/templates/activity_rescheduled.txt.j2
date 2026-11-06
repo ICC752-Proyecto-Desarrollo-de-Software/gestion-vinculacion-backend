@@ -1,0 +1,9 @@
+Hola {{ recipient.name }},
+
+El horario de la siguiente actividad cambió.
+
+HORARIO ANTERIOR: {{ payload.previous_start | datetime_es }} a {{ payload.previous_end | datetime_es }}
+
+{% include "_activity_details.txt.j2" %}
+
+Vinculación Temprana UFRO
