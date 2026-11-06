@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -5,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.modules.application_call.models.activity_staff_model import ActivityStaff
 from app.modules.application_call.models.application_call_model import (
     ApplicationCall,
     CallStatus,
@@ -428,3 +430,86 @@ async def test_list_available_calls_forbidden_without_approved_profile(
         assert exc.value.status_code == 403
 
         mock_repo.list_available_calls.assert_not_called()
+
+
+def _fake_participation(activity_id, attended=None):
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_id_activity = activity_id
+    participation.act_staff_assigned_at = datetime.now(UTC)
+    participation.act_staff_attended = attended
+    return participation
+
+
+@pytest.mark.anyio
+async def test_list_my_activities_maps_call_status_and_attendance(
+    service, firebase_user_student, fake_staff_approved
+):
+    rows = [
+        (_fake_participation("act-001"), CallStatus.OPEN),
+        (_fake_participation("act-002", attended=True), CallStatus.CLOSED),
+        (_fake_participation("act-003", attended=False), None),
+    ]
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
+        mock_repo.list_activity_staff_by_staff = AsyncMock(return_value=rows)
+        result = await service.list_my_activities(firebase_user_student)
+
+        assert [response.activity_id for response in result] == [
+            "act-001",
+            "act-002",
+            "act-003",
+        ]
+        assert [response.call_status for response in result] == [
+            CallStatus.OPEN,
+            CallStatus.CLOSED,
+            None,
+        ]
+        assert [response.attended for response in result] == [None, True, False]
+        mock_repo.list_activity_staff_by_staff.assert_awaited_once_with(
+            service.session, 10
+        )
+
+
+@pytest.mark.anyio
+async def test_list_my_activities_forbidden_without_approved_profile(
+    service, firebase_user_student
+):
+    pending = MagicMock(spec=StudentStaff)
+    pending.staff_status = StaffStatus.PENDING
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_staff_by_email = AsyncMock(return_value=None)
+        with pytest.raises(HTTPException) as exc:
+            await service.list_my_activities(firebase_user_student)
+        assert exc.value.status_code == 403
+
+        mock_repo.get_staff_by_email = AsyncMock(return_value=pending)
+        with pytest.raises(HTTPException) as exc:
+            await service.list_my_activities(firebase_user_student)
+        assert exc.value.status_code == 403
+
+        mock_repo.list_activity_staff_by_staff.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_list_activity_staff_by_staff_joins_call_and_orders_desc():
+    session = AsyncMock()
+    participation = _fake_participation("act-001", attended=True)
+    query_result = MagicMock()
+    query_result.all.return_value = [(participation, CallStatus.OPEN)]
+    session.execute = AsyncMock(return_value=query_result)
+
+    rows = await application_call_repository.list_activity_staff_by_staff(session, 10)
+
+    assert rows == [(participation, CallStatus.OPEN)]
+    stmt = session.execute.await_args.args[0]
+    sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "LEFT OUTER JOIN application_calls" in sql
+    assert "application_calls.call_status" in sql
+    assert "activity_staff.act_staff_id_staff" in sql
+    assert "ORDER BY activity_staff.act_staff_assigned_at DESC" in sql

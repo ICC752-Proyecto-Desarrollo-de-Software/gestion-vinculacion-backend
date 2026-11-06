@@ -628,3 +628,32 @@ async def list_activity_staff_by_activity(
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def list_activity_staff_by_staff(
+    session: AsyncSession, staff_id: int
+) -> list[tuple[ActivityStaff, CallStatus | None]]:
+    """Lista las participaciones de un laborante con el estado de su convocatoria.
+
+    Incluye las asignaciones directas (sin convocatoria), cuyo estado es None.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        staff_id (int): Identificador del laborante.
+
+    Returns:
+        list[tuple[ActivityStaff, CallStatus | None]]: Participaciones ordenadas
+            por fecha de asignación descendente, junto con el estado de la
+            convocatoria asociada (None si no existe).
+    """
+    stmt = (
+        select(ActivityStaff, ApplicationCall.call_status)
+        .outerjoin(
+            ApplicationCall,
+            ApplicationCall.call_id_activity == ActivityStaff.act_staff_id_activity,
+        )
+        .where(ActivityStaff.act_staff_id_staff == staff_id)
+        .order_by(ActivityStaff.act_staff_assigned_at.desc())
+    )
+    result = await session.execute(stmt)
+    return [(participation, call_status) for participation, call_status in result.all()]
