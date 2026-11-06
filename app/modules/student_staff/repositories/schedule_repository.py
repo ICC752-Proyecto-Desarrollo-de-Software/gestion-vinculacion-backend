@@ -2,11 +2,11 @@
 
 from collections.abc import Sequence
 from datetime import time
+
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth.models.user_model import User
 from app.auth.repositories import auth_repository
 from app.modules.student_staff.models.academic_schedule_model import AcademicSchedule
 from app.modules.student_staff.models.class_block_model import ClassBlock
@@ -28,8 +28,10 @@ async def get_student_staff_by_email(
     return result.scalars().first()
 
 
-async def get_staff_by_id(session: AsyncSession, staff_id: int) -> StudentStaff | None:
-    """Obtiene el perfil de laborante por su ID de staff."""
+async def get_student_staff_by_id(
+    session: AsyncSession, staff_id: int
+) -> StudentStaff | None:
+    """Obtiene un laborante por su ID precargando la relación de usuario."""
     stmt = (
         select(StudentStaff)
         .options(selectinload(StudentStaff.user))
@@ -65,15 +67,18 @@ async def save_or_replace_schedule(
     comments: str | None = None,
 ) -> AcademicSchedule:
     """Persiste el horario e implementa la regla de reemplazo idempotente de bloques existentes."""
+    # 1. Buscar si ya existe un registro de horario para el semestre/año
     schedule = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
 
     if schedule:
+        # Reemplazo idempotente: Eliminar bloques anteriores
         await session.execute(
             delete(ClassBlock).where(ClassBlock.block_id_schedule == schedule.id_schedule)
         )
         if comments is not None:
             schedule.schedule_comments = comments
     else:
+        # Crear nuevo registro de horario
         schedule = AcademicSchedule(
             schedule_id_staff=staff_id,
             schedule_year=year,
@@ -81,8 +86,9 @@ async def save_or_replace_schedule(
             schedule_comments=comments,
         )
         session.add(schedule)
-        await session.flush()
+        await session.flush()  # Obtener id_schedule asignado por la BD
 
+    # 2. Insertar los nuevos bloques
     new_blocks = [
         ClassBlock(
             block_id_schedule=schedule.id_schedule,
@@ -97,19 +103,20 @@ async def save_or_replace_schedule(
     session.add_all(new_blocks)
 
     await session.commit()
+    # Recargar con la relación actualizada
     res = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
     assert res is not None
     return res
 
 
-async def update_schedule_comments(
+async def update_schedule_comment(
     session: AsyncSession,
     staff_id: int,
     year: int,
     semester: int,
     comments: str | None,
 ) -> AcademicSchedule | None:
-    """Actualiza o elimina (si comments es None) el comentario de un horario existente."""
+    """Actualiza o elimina el comentario de un horario existente."""
     schedule = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
     if not schedule:
         return None
@@ -119,13 +126,13 @@ async def update_schedule_comments(
     return await get_schedule_by_staff_and_period(session, staff_id, year, semester)
 
 
-async def get_staff_members_for_check(
+async def get_staff_members_by_filters(
     session: AsyncSession,
     staff_ids: list[int] | None = None,
     degree_id: int | None = None,
     faculty_id: int | None = None,
 ) -> Sequence[StudentStaff]:
-    """Obtiene el listado de laborantes filtrados según criterios para consulta de disponibilidad."""
+    """Obtiene una lista de laborantes según filtros opcionales de IDs, carrera o facultad."""
     stmt = select(StudentStaff).options(selectinload(StudentStaff.user))
 
     if staff_ids:
@@ -135,35 +142,7 @@ async def get_staff_members_for_check(
         stmt = stmt.where(StudentStaff.staff_id_degree == degree_id)
 
     if faculty_id:
-        stmt = stmt.join(Degree, StudentStaff.staff_id_degree == Degree.id_degree).where(
-            Degree.degree_id_faculty == faculty_id
-        )
+        stmt = stmt.join(Degree).where(Degree.degree_id_faculty == faculty_id)
 
-    result = await session.execute(stmt)
-    return result.scalars().all()
-
-
-async def get_overlapping_blocks(
-    session: AsyncSession,
-    staff_id: int,
-    year: int,
-    semester: int,
-    weekday: int,
-    check_start: time,
-    check_end: time,
-) -> Sequence[ClassBlock]:
-    """Busca bloques de clases ocupados para un laborante que se traslapen con el horario consultado."""
-    stmt = (
-        select(ClassBlock)
-        .join(AcademicSchedule, ClassBlock.block_id_schedule == AcademicSchedule.id_schedule)
-        .where(
-            AcademicSchedule.schedule_id_staff == staff_id,
-            AcademicSchedule.schedule_year == year,
-            AcademicSchedule.schedule_semester == semester,
-            ClassBlock.block_weekday == weekday,
-            ClassBlock.block_start_time < check_end,
-            ClassBlock.block_end_time > check_start,
-        )
-    )
     result = await session.execute(stmt)
     return result.scalars().all()
