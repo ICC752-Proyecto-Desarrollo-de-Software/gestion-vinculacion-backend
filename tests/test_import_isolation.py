@@ -7,6 +7,7 @@ import pytest
 MODULES = [
     "app.modules.activities",
     "app.modules.application_call",
+    "app.shared.document_generation",
     "app.shared.notifications",
     "app.shared.notifications.schemas.notification_schema",
     "app.main",
