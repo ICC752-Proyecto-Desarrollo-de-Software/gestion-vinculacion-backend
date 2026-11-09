@@ -111,3 +111,43 @@ def test_generate_from_template_with_plantilla_pagos() -> None:
     assert ws.cell(row=2, column=5).value == 3.0
     assert ws.cell(row=2, column=6).value == 10000.0
     assert ws.cell(row=2, column=7).value == 30000.0
+
+
+def test_generate_from_template_with_plantilla_sbl() -> None:
+    """Verifica la inyección sobre la plantilla consolidada plantilla_sbl.xlsx."""
+    template_path = TEMPLATES_DIR / "plantilla_sbl.xlsx"
+    assert template_path.exists(), "La plantilla SBL debe existir en templates/"
+
+    rows = [
+        ["2021001", "APOYO VINCULACION TEMPRANA OCTUBRE 2026", 1234, 75000, 10],
+        ["2021002", "APOYO VINCULACION TEMPRANA OCTUBRE 2026", 1234, 40000, 10],
+    ]
+
+    buffer = ExcelGenerator.generate_from_template(
+        template_path=template_path,
+        rows=rows,
+        start_row=2,
+    )
+    assert zipfile.is_zipfile(buffer)
+
+    buffer.seek(0)
+    wb = openpyxl.load_workbook(buffer)
+    ws = wb.active
+
+    # La cabecera original de SBL debe preservarse
+    assert ws.cell(row=1, column=1).value == "MATRICULA"
+    assert ws.cell(row=1, column=2).value == "COMETIDO"
+    assert ws.cell(row=1, column=3).value == "C.C"
+    assert ws.cell(row=1, column=4).value == "MONTO"
+    assert ws.cell(row=1, column=5).value == "Nº MES PAGO"
+
+    # Fila inyectada 2
+    assert ws.cell(row=2, column=1).value == "2021001"
+    assert ws.cell(row=2, column=2).value == "APOYO VINCULACION TEMPRANA OCTUBRE 2026"
+    assert ws.cell(row=2, column=3).value == 1234
+    assert ws.cell(row=2, column=4).value == 75000
+    assert ws.cell(row=2, column=5).value == 10
+
+    # Fila inyectada 3
+    assert ws.cell(row=3, column=1).value == "2021002"
+    assert ws.cell(row=3, column=4).value == 40000
