@@ -1,16 +1,26 @@
-"""Pruebas unitarias para el planificador y ciclo de vida de Google Calendar Watch."""
+"""Pruebas unitarias para el planificador y ciclo de vida de Google Calendar Watch.
 
+Valida la suscripción periódica al canal de notificaciones push de Google Calendar,
+su detención controlada al apagar la aplicación y el algoritmo dinámico de intervalo de renovación.
+"""
+
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.shared.calendar.schemas.calendar_schema import CalendarWatchResponse
-from app.shared.calendar.services.calendar_watch_scheduler import CalendarWatchScheduler
+from app.shared.calendar.services.calendar_watch_scheduler import (
+    DEFAULT_RENEWAL_INTERVAL_SECONDS,
+    MINIMUM_WAIT_SECONDS,
+    CalendarWatchScheduler,
+    _calculate_sleep_duration,
+)
 
 
 @pytest.mark.anyio
-async def test_scheduler_skips_when_no_webhook_url():
-    """Verifica que si no hay GOOGLE_CALENDAR_WEBHOOK_URL, no se intenta suscribir."""
+async def test_scheduler_skips_when_no_webhook_url() -> None:
+    """Verifica que si no hay GOOGLE_CALENDAR_WEBHOOK_URL configurado no se intente la suscripción."""
     scheduler = CalendarWatchScheduler()
     mock_service = MagicMock()
 
@@ -25,8 +35,8 @@ async def test_scheduler_skips_when_no_webhook_url():
 
 
 @pytest.mark.anyio
-async def test_scheduler_subscribes_and_stops_cleanly():
-    """Verifica que se suscribe con URL configurada y se detiene correctamente en el cierre."""
+async def test_scheduler_subscribes_and_stops_cleanly() -> None:
+    """Verifica que se suscriba con URL configurada y se detenga correctamente en el apagado."""
     scheduler = CalendarWatchScheduler()
     mock_service = MagicMock()
     mock_service.watch_events.return_value = CalendarWatchResponse(
@@ -53,16 +63,8 @@ async def test_scheduler_subscribes_and_stops_cleanly():
         assert scheduler._current_channel_id is None
 
 
-def test_calculate_sleep_duration_dynamic():
-    """Valida el cálculo dinámico del tiempo de sueño descontando 24 horas a la expiración."""
-    import time
-
-    from app.shared.calendar.services.calendar_watch_scheduler import (
-        DEFAULT_RENEWAL_INTERVAL_SECONDS,
-        MINIMUM_WAIT_SECONDS,
-        _calculate_sleep_duration,
-    )
-
+def test_calculate_sleep_duration_dynamic() -> None:
+    """Valida el cálculo dinámico del tiempo de espera descontando 24 horas a la expiración."""
     # 1. Fallback cuando es None o inválido
     assert _calculate_sleep_duration(None) == DEFAULT_RENEWAL_INTERVAL_SECONDS
     assert (
