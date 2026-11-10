@@ -1,9 +1,10 @@
-"""Pruebas unitarias del router /api/application-call.
+"""Pruebas de integración HTTP para los endpoints de convocatorias y postulaciones.
 
-Se valida el mapeo HTTP (rutas, códigos de estado y cuerpos) con guards y
-sesión de base de datos simulados, siguiendo el patrón de `test_student_staff.py`.
+Valida el mapeo de rutas `/api/application-call`, códigos de estado, validación de payloads
+con Pydantic y autorización por roles (coordinador y personal laborante).
 """
 
+from collections.abc import Generator
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
@@ -28,7 +29,7 @@ from app.modules.application_call.schemas.application_call_schema import (
 
 
 @pytest.fixture
-def client():
+def client() -> Generator[TestClient]:
     """Cliente de pruebas con limpieza de overrides al finalizar."""
     test_client = TestClient(app)
     yield test_client
@@ -36,7 +37,8 @@ def client():
 
 
 @pytest.fixture
-def student_user():
+def student_user() -> FirebaseUserSchema:
+    """Genera usuario simulado con rol de laborante."""
     return FirebaseUserSchema(
         uid="student-uid",
         email="laborante@ufromail.cl",
@@ -45,7 +47,8 @@ def student_user():
 
 
 @pytest.fixture
-def coordinator_user():
+def coordinator_user() -> FirebaseUserSchema:
+    """Genera usuario simulado con rol de coordinador."""
     return FirebaseUserSchema(
         uid="coord-uid",
         email="coordinador@ufrontera.cl",
@@ -107,8 +110,8 @@ def _my_activity_response(
     )
 
 
-def test_module_status_endpoint(client):
-    """GET /status debe responder 200 sin autenticación."""
+def test_module_status_endpoint(client: TestClient) -> None:
+    """Valida que GET /status responda 200 sin requerir autenticación."""
     response = client.get("/api/application-call/status")
 
     assert response.status_code == 200
@@ -116,8 +119,8 @@ def test_module_status_endpoint(client):
     assert "application_call" in response.json()["message"]
 
 
-def test_create_call_requires_auth(client):
-    """POST / sin token debe ser rechazado por el esquema Bearer."""
+def test_create_call_requires_auth(client: TestClient) -> None:
+    """Valida que POST / sin token sea rechazado por el esquema Bearer con 401."""
     response = client.post(
         "/api/application-call/",
         json={"activity_id": "act-001", "degree_ids": None},
@@ -126,15 +129,18 @@ def test_create_call_requires_auth(client):
     assert response.status_code == 401
 
 
-def test_create_call_success(client, coordinator_user):
-    """POST / con coordinador debe delegar en el servicio y responder 201."""
+def test_create_call_success(
+    client: TestClient,
+    coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que POST / con coordinador delegue en el servicio y responda 201."""
     app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.create_call = AsyncMock(return_value=_call_response())
+    ) as mock_service:
+        mock_service.return_value.create_call = AsyncMock(return_value=_call_response())
 
         response = client.post(
             "/api/application-call/",
@@ -144,11 +150,14 @@ def test_create_call_success(client, coordinator_user):
         assert response.status_code == 201
         assert response.json()["id_call"] == 1
         assert response.json()["call_status"] == "abierta"
-        MockService.return_value.create_call.assert_awaited_once()
+        mock_service.return_value.create_call.assert_awaited_once()
 
 
-def test_create_call_invalid_body(client, coordinator_user):
-    """POST / sin activity_id debe fallar la validación de Pydantic con 422."""
+def test_create_call_invalid_body(
+    client: TestClient,
+    coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que POST / sin activity_id falle en validación Pydantic con 422."""
     app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
@@ -157,32 +166,40 @@ def test_create_call_invalid_body(client, coordinator_user):
     assert response.status_code == 422
 
 
-def test_list_calls_success(client, coordinator_user):
-    """GET / con coordinador debe devolver la lista de convocatorias."""
+def test_list_calls_success(
+    client: TestClient,
+    coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET / con rol coordinador retorne la lista de convocatorias."""
     app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.list_calls = AsyncMock(return_value=[_call_response()])
+    ) as mock_service:
+        mock_service.return_value.list_calls = AsyncMock(
+            return_value=[_call_response()]
+        )
 
         response = client.get("/api/application-call/")
 
         assert response.status_code == 200
         assert len(response.json()) == 1
-        MockService.return_value.list_calls.assert_awaited_once()
+        mock_service.return_value.list_calls.assert_awaited_once()
 
 
-def test_create_application_success(client, student_user):
-    """POST /{call_id}/applications con laborante debe delegar y responder 201."""
+def test_create_application_success(
+    client: TestClient,
+    student_user: FirebaseUserSchema,
+) -> None:
+    """Valida que POST /{call_id}/applications con laborante delegue y responda 201."""
     app.dependency_overrides[student_staff_guard] = lambda: student_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.create_application = AsyncMock(
+    ) as mock_service:
+        mock_service.return_value.create_application = AsyncMock(
             return_value=_application_response()
         )
 
@@ -194,20 +211,23 @@ def test_create_application_success(client, student_user):
         assert response.status_code == 201
         assert response.json()["id_application"] == 100
         assert response.json()["status"] == "aceptada"
-        MockService.return_value.create_application.assert_awaited_once()
-        args = MockService.return_value.create_application.await_args.args
+        mock_service.return_value.create_application.assert_awaited_once()
+        args = mock_service.return_value.create_application.await_args.args
         assert args[1] == 1
 
 
-def test_confirm_selection_success(client, coordinator_user):
-    """PATCH /{call_id}/applications debe confirmar la selección y responder 200."""
+def test_confirm_selection_success(
+    client: TestClient,
+    coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que PATCH /{call_id}/applications confirme selección y retorne 200."""
     app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.confirm_selection = AsyncMock(
+    ) as mock_service:
+        mock_service.return_value.confirm_selection = AsyncMock(
             return_value=_call_response(CallStatus.CLOSED)
         )
 
@@ -218,18 +238,21 @@ def test_confirm_selection_success(client, coordinator_user):
 
         assert response.status_code == 200
         assert response.json()["call_status"] == "cerrada"
-        MockService.return_value.confirm_selection.assert_awaited_once()
+        mock_service.return_value.confirm_selection.assert_awaited_once()
 
 
-def test_update_application_status_success(client, coordinator_user):
-    """PATCH /{call_id}/applications/{application_id} debe delegar y responder 200."""
+def test_update_application_status_success(
+    client: TestClient,
+    coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que PATCH /{call_id}/applications/{id} actualice estado con 200."""
     app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.update_application_status = AsyncMock(
+    ) as mock_service:
+        mock_service.return_value.update_application_status = AsyncMock(
             return_value=_application_response()
         )
 
@@ -240,18 +263,21 @@ def test_update_application_status_success(client, coordinator_user):
 
         assert response.status_code == 200
         assert response.json()["id_application"] == 100
-        MockService.return_value.update_application_status.assert_awaited_once()
+        mock_service.return_value.update_application_status.assert_awaited_once()
 
 
-def test_list_available_calls_success(client, student_user):
-    """GET /available con laborante debe devolver sus convocatorias disponibles."""
+def test_list_available_calls_success(
+    client: TestClient,
+    student_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET /available con laborante devuelva sus convocatorias disponibles."""
     app.dependency_overrides[student_staff_guard] = lambda: student_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.list_available_calls = AsyncMock(
+    ) as mock_service:
+        mock_service.return_value.list_available_calls = AsyncMock(
             return_value=[_available_call_response()]
         )
 
@@ -261,42 +287,48 @@ def test_list_available_calls_success(client, student_user):
         assert len(response.json()) == 1
         assert response.json()[0]["id_call"] == 1
         assert response.json()[0]["degree_ids"] == [1]
-        MockService.return_value.list_available_calls.assert_awaited_once()
+        mock_service.return_value.list_available_calls.assert_awaited_once()
 
 
-def test_list_available_calls_requires_auth(client):
-    """GET /available sin token debe ser rechazado por el esquema Bearer."""
+def test_list_available_calls_requires_auth(client: TestClient) -> None:
+    """Valida que GET /available sin autenticación sea rechazado con 401."""
     response = client.get("/api/application-call/available")
 
     assert response.status_code == 401
 
 
-def test_list_available_route_not_shadowed_by_call_id(client, student_user):
-    """GET /available debe resolverse antes de /{call_id} y no delegar en get_call."""
+def test_list_available_route_not_shadowed_by_call_id(
+    client: TestClient,
+    student_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET /available se resuelva antes de /{call_id} sin llamar a get_call."""
     app.dependency_overrides[student_staff_guard] = lambda: student_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.list_available_calls = AsyncMock(return_value=[])
-        MockService.return_value.get_call = AsyncMock()
+    ) as mock_service:
+        mock_service.return_value.list_available_calls = AsyncMock(return_value=[])
+        mock_service.return_value.get_call = AsyncMock()
 
         response = client.get("/api/application-call/available")
 
         assert response.status_code == 200
-        MockService.return_value.get_call.assert_not_awaited()
+        mock_service.return_value.get_call.assert_not_awaited()
 
 
-def test_list_my_activities_success(client, student_user):
-    """GET /my-activities con laborante debe devolver sus actividades asignadas."""
+def test_list_my_activities_success(
+    client: TestClient,
+    student_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET /my-activities retorne la lista de actividades asignadas del laborante."""
     app.dependency_overrides[student_staff_guard] = lambda: student_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.list_my_activities = AsyncMock(
+    ) as mock_service:
+        mock_service.return_value.list_my_activities = AsyncMock(
             return_value=[
                 _my_activity_response("act-001", attended=None),
                 _my_activity_response(
@@ -317,28 +349,31 @@ def test_list_my_activities_success(client, student_user):
         ]
         assert [item["call_status"] for item in body] == ["abierta", "cerrada", None]
         assert [item["attended"] for item in body] == [None, True, False]
-        MockService.return_value.list_my_activities.assert_awaited_once()
+        mock_service.return_value.list_my_activities.assert_awaited_once()
 
 
-def test_list_my_activities_requires_auth(client):
-    """GET /my-activities sin token debe ser rechazado por el esquema Bearer."""
+def test_list_my_activities_requires_auth(client: TestClient) -> None:
+    """Valida que GET /my-activities sin autenticación sea rechazado con 401."""
     response = client.get("/api/application-call/my-activities")
 
     assert response.status_code == 401
 
 
-def test_list_my_activities_route_not_shadowed_by_call_id(client, student_user):
-    """GET /my-activities debe resolverse antes de /{call_id} y no delegar en get_call."""
+def test_list_my_activities_route_not_shadowed_by_call_id(
+    client: TestClient,
+    student_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET /my-activities se resuelva antes de /{call_id} sin llamar a get_call."""
     app.dependency_overrides[student_staff_guard] = lambda: student_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     with patch(
         "app.modules.application_call.routers.application_call_router.ApplicationCallService"
-    ) as MockService:
-        MockService.return_value.list_my_activities = AsyncMock(return_value=[])
-        MockService.return_value.get_call = AsyncMock()
+    ) as mock_service:
+        mock_service.return_value.list_my_activities = AsyncMock(return_value=[])
+        mock_service.return_value.get_call = AsyncMock()
 
         response = client.get("/api/application-call/my-activities")
 
         assert response.status_code == 200
-        MockService.return_value.get_call.assert_not_awaited()
+        mock_service.return_value.get_call.assert_not_awaited()

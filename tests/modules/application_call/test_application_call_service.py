@@ -1,3 +1,10 @@
+"""Pruebas unitarias para la lógica de negocio en ApplicationCallService y su repositorio.
+
+Valida la creación de convocatorias, validaciones de postulaciones por perfil y carrera,
+cierre y confirmación de selección de laborantes, listado de convocatorias disponibles
+y trazabilidad de actividades asignadas.
+"""
+
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,7 +40,8 @@ from app.modules.student_staff.models.student_staff_model import (
 
 
 @pytest.fixture
-def mock_session():
+def mock_session() -> AsyncMock:
+    """Genera mock de sesión asíncrona de base de datos."""
     session = AsyncMock()
     session.commit = AsyncMock()
     session.rollback = AsyncMock()
@@ -43,26 +51,32 @@ def mock_session():
 
 
 @pytest.fixture
-def service(mock_session):
+def service(mock_session: AsyncMock) -> ApplicationCallService:
+    """Instancia de ApplicationCallService con sesión simulada."""
     return ApplicationCallService(mock_session)
 
 
 @pytest.fixture
-def firebase_user_student():
+def firebase_user_student() -> FirebaseUserSchema:
+    """Usuario simulado con rol de estudiante laborante."""
     return FirebaseUserSchema(
-        uid="student-uid", email="laborante@ufromail.cl", name="Estudiante Laborante"
+        uid="student-uid",
+        email="laborante@ufromail.cl",
+        name="Estudiante Laborante",
     )
 
 
 @pytest.fixture
-def fake_activity():
+def fake_activity() -> MagicMock:
+    """Instancia simulada de Activity."""
     activity = MagicMock()
     activity.id_activity = "act-001"
     return activity
 
 
 @pytest.fixture
-def fake_call_open():
+def fake_call_open() -> MagicMock:
+    """Instancia simulada de convocatoria abierta."""
     call = MagicMock(spec=ApplicationCall)
     call.id_call = 1
     call.call_id_activity = "act-001"
@@ -73,7 +87,8 @@ def fake_call_open():
 
 
 @pytest.fixture
-def fake_call_closed():
+def fake_call_closed() -> MagicMock:
+    """Instancia simulada de convocatoria cerrada."""
     call = MagicMock(spec=ApplicationCall)
     call.id_call = 2
     call.call_id_activity = "act-002"
@@ -84,7 +99,8 @@ def fake_call_closed():
 
 
 @pytest.fixture
-def fake_staff_approved():
+def fake_staff_approved() -> MagicMock:
+    """Instancia simulada de laborante aprobado."""
     staff = MagicMock(spec=StudentStaff)
     staff.id_staff = 10
     staff.staff_id_user = 5
@@ -100,7 +116,12 @@ def fake_staff_approved():
 
 
 @pytest.mark.anyio
-async def test_create_call_success(service, mock_session, fake_activity):
+async def test_create_call_success(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_activity: MagicMock,
+) -> None:
+    """Valida la creación exitosa de una convocatoria abierta."""
     data = ApplicationCallCreate(activity_id="act-001", degree_ids=None)
 
     with patch(
@@ -125,7 +146,10 @@ async def test_create_call_success(service, mock_session, fake_activity):
 
 
 @pytest.mark.anyio
-async def test_create_call_activity_not_found(service):
+async def test_create_call_activity_not_found(
+    service: ApplicationCallService,
+) -> None:
+    """Valida que falle con 404 si la actividad vinculada no existe."""
     data = ApplicationCallCreate(activity_id="no-existe", degree_ids=None)
     with patch(
         "app.modules.application_call.services.application_call_service.application_call_repository"
@@ -138,8 +162,11 @@ async def test_create_call_activity_not_found(service):
 
 @pytest.mark.anyio
 async def test_create_call_activity_already_has_call_integrity_error(
-    service, mock_session, fake_activity
-):
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_activity: MagicMock,
+) -> None:
+    """Valida conflicto 409 y rollback si la actividad ya posee una convocatoria."""
     data = ApplicationCallCreate(activity_id="act-001", degree_ids=None)
     with patch(
         "app.modules.application_call.services.application_call_service.application_call_repository"
@@ -157,8 +184,13 @@ async def test_create_call_activity_already_has_call_integrity_error(
 
 @pytest.mark.anyio
 async def test_create_application_success(
-    service, mock_session, firebase_user_student, fake_call_open, fake_staff_approved
-):
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    firebase_user_student: FirebaseUserSchema,
+    fake_call_open: MagicMock,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida postulación exitosa de un laborante a una convocatoria abierta."""
     data = CallApplicationCreate(status="aceptada")
     created_app = MagicMock()
     created_app.id_application = 50
@@ -191,8 +223,12 @@ async def test_create_application_success(
 
 @pytest.mark.anyio
 async def test_create_application_call_closed(
-    service, firebase_user_student, fake_call_closed, fake_staff_approved
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+    fake_call_closed: MagicMock,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida rechazo 409 al intentar postular a una convocatoria cerrada."""
     data = CallApplicationCreate(status="aceptada")
     with patch(
         "app.modules.application_call.services.application_call_service.application_call_repository"
@@ -206,8 +242,11 @@ async def test_create_application_call_closed(
 
 @pytest.mark.anyio
 async def test_create_application_staff_not_approved(
-    service, firebase_user_student, fake_call_open
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+    fake_call_open: MagicMock,
+) -> None:
+    """Valida rechazo 403 al postular sin perfil de laborante aprobado."""
     data = CallApplicationCreate(status="aceptada")
     staff_pending = MagicMock(spec=StudentStaff)
     staff_pending.staff_status = StaffStatus.PENDING
@@ -223,8 +262,12 @@ async def test_create_application_staff_not_approved(
 
 @pytest.mark.anyio
 async def test_create_application_out_of_population(
-    service, firebase_user_student, fake_call_open, fake_staff_approved
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+    fake_call_open: MagicMock,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida rechazo 403 cuando la carrera del laborante no está dentro de la convocatoria."""
     data = CallApplicationCreate(status="aceptada")
     with patch(
         "app.modules.application_call.services.application_call_service.application_call_repository"
@@ -239,8 +282,13 @@ async def test_create_application_out_of_population(
 
 @pytest.mark.anyio
 async def test_create_application_duplicate_integrity_error(
-    service, mock_session, firebase_user_student, fake_call_open, fake_staff_approved
-):
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    firebase_user_student: FirebaseUserSchema,
+    fake_call_open: MagicMock,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida manejo de postulación duplicada con conflicto 409 y rollback."""
     data = CallApplicationCreate(status="aceptada")
     with patch(
         "app.modules.application_call.services.application_call_service.application_call_repository"
@@ -260,8 +308,11 @@ async def test_create_application_duplicate_integrity_error(
 
 @pytest.mark.anyio
 async def test_confirm_selection_empty_list_closes_call(
-    service, mock_session, fake_call_open
-):
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_call_open: MagicMock,
+) -> None:
+    """Valida que confirmar selección vacía cierre la convocatoria sin asignar personal."""
     body = ConfirmSelectionRequest(selected_ids=[])
     closed_call = MagicMock(spec=ApplicationCall)
     closed_call.id_call = 1
@@ -285,8 +336,11 @@ async def test_confirm_selection_empty_list_closes_call(
 
 @pytest.mark.anyio
 async def test_confirm_selection_partial_creates_staff_and_waitlist(
-    service, mock_session, fake_call_open
-):
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_call_open: MagicMock,
+) -> None:
+    """Valida asignación de seleccionados y cambio a lista de espera del resto."""
     body = ConfirmSelectionRequest(selected_ids=[100])
     closed_call = MagicMock(spec=ApplicationCall)
     closed_call.id_call = 1
@@ -322,7 +376,10 @@ async def test_confirm_selection_partial_creates_staff_and_waitlist(
         mock_session.commit.assert_called_once()
 
 
-def _fake_available_call(id_call, degree_ids=None):
+def _fake_available_call(
+    id_call: int, degree_ids: list[int] | None = None
+) -> MagicMock:
+    """Construye un mock de ApplicationCall con enlaces de carrera."""
     call = MagicMock(spec=ApplicationCall)
     call.id_call = id_call
     call.call_id_activity = f"act-{id_call:03d}"
@@ -338,8 +395,11 @@ def _fake_available_call(id_call, degree_ids=None):
 
 @pytest.mark.anyio
 async def test_list_available_calls_returns_calls_for_staff_degree(
-    service, firebase_user_student, fake_staff_approved
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida filtrado de convocatorias disponibles según carrera del laborante."""
     with_restriction = _fake_available_call(1, [1])
     without_restriction = _fake_available_call(2, [])
 
@@ -363,8 +423,11 @@ async def test_list_available_calls_returns_calls_for_staff_degree(
 
 @pytest.mark.anyio
 async def test_list_available_calls_includes_my_status(
-    service, firebase_user_student, fake_staff_approved
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida mapeo del estado individual de postulación en la lista de convocatorias."""
     accepted = MagicMock(spec=CallApplication)
     accepted.application_status = ApplicationStatus.ACCEPTED
     rejected = MagicMock(spec=CallApplication)
@@ -391,7 +454,8 @@ async def test_list_available_calls_includes_my_status(
 
 
 @pytest.mark.anyio
-async def test_list_available_calls_query_excludes_cancelled_and_finished():
+async def test_list_available_calls_query_excludes_cancelled_and_finished() -> None:
+    """Valida que la consulta SQL descarte actividades canceladas o finalizadas."""
     session = AsyncMock()
     query_result = MagicMock()
     query_result.all.return_value = []
@@ -411,8 +475,10 @@ async def test_list_available_calls_query_excludes_cancelled_and_finished():
 
 @pytest.mark.anyio
 async def test_list_available_calls_forbidden_without_approved_profile(
-    service, firebase_user_student
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+) -> None:
+    """Valida rechazo 403 al listar convocatorias sin contar con perfil aprobado."""
     pending = MagicMock(spec=StudentStaff)
     pending.staff_status = StaffStatus.PENDING
 
@@ -432,7 +498,8 @@ async def test_list_available_calls_forbidden_without_approved_profile(
         mock_repo.list_available_calls.assert_not_called()
 
 
-def _fake_participation(activity_id, attended=None):
+def _fake_participation(activity_id: str, attended: bool | None = None) -> MagicMock:
+    """Construye un mock de ActivityStaff con fecha de asignación."""
     participation = MagicMock(spec=ActivityStaff)
     participation.act_staff_id_activity = activity_id
     participation.act_staff_assigned_at = datetime.now(UTC)
@@ -442,8 +509,11 @@ def _fake_participation(activity_id, attended=None):
 
 @pytest.mark.anyio
 async def test_list_my_activities_maps_call_status_and_attendance(
-    service, firebase_user_student, fake_staff_approved
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+    fake_staff_approved: MagicMock,
+) -> None:
+    """Valida serialización correcta de asistencias y estados de convocatoria en actividades propias."""
     rows = [
         (_fake_participation("act-001"), CallStatus.OPEN),
         (_fake_participation("act-002", attended=True), CallStatus.CLOSED),
@@ -475,8 +545,10 @@ async def test_list_my_activities_maps_call_status_and_attendance(
 
 @pytest.mark.anyio
 async def test_list_my_activities_forbidden_without_approved_profile(
-    service, firebase_user_student
-):
+    service: ApplicationCallService,
+    firebase_user_student: FirebaseUserSchema,
+) -> None:
+    """Valida rechazo 403 al consultar actividades propias sin perfil aprobado."""
     pending = MagicMock(spec=StudentStaff)
     pending.staff_status = StaffStatus.PENDING
 
@@ -497,7 +569,8 @@ async def test_list_my_activities_forbidden_without_approved_profile(
 
 
 @pytest.mark.anyio
-async def test_list_activity_staff_by_staff_joins_call_and_orders_desc():
+async def test_list_activity_staff_by_staff_joins_call_and_orders_desc() -> None:
+    """Valida orden descendente y left join con convocatorias en la consulta del repositorio."""
     session = AsyncMock()
     participation = _fake_participation("act-001", attended=True)
     query_result = MagicMock()
