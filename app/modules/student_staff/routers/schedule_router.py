@@ -28,7 +28,7 @@ router = APIRouter(
     summary="Consultar disponibilidad/horario del laborante autenticado",
 )
 async def get_my_availability(
-    year: int = Query(..., description="Año académico (ej: 2026)"),
+    year: int = Query(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
@@ -45,7 +45,7 @@ async def get_my_availability(
     summary="Cargar horario académico mediante archivo Excel (.xlsx / .xls)",
 )
 async def upload_availability_excel(
-    year: int = Form(..., description="Año académico (ej: 2026)"),
+    year: int = Form(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Form(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     comments: str | None = Form(None, description="Comentarios opcionales"),
     file: UploadFile = File(
@@ -66,7 +66,7 @@ async def upload_availability_excel(
     summary="Reemplazar/actualizar bloques de horario del periodo",
 )
 async def update_availability(
-    year: int = Query(..., description="Año académico (ej: 2026)"),
+    year: int = Query(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     payload: ScheduleUpdate = ...,
     user: FirebaseUserSchema = Depends(student_staff_guard),
@@ -86,7 +86,7 @@ async def update_availability(
     summary="Actualizar únicamente el comentario u observaciones del horario",
 )
 async def update_availability_comment(
-    year: int = Query(..., description="Año académico (ej: 2026)"),
+    year: int = Query(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     payload: CommentUpdate = ...,
     user: FirebaseUserSchema = Depends(student_staff_guard),
@@ -106,7 +106,7 @@ async def update_availability_comment(
     summary="Eliminar el comentario del horario (dejar en null)",
 )
 async def delete_availability_comment(
-    year: int = Query(..., description="Año académico (ej: 2026)"),
+    year: int = Query(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
@@ -124,7 +124,7 @@ async def delete_availability_comment(
 )
 async def get_staff_availability_by_id(
     staff_id: int,
-    year: int = Query(..., description="Año académico (ej: 2026)"),
+    year: int = Query(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Query(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     user: FirebaseUserSchema = Depends(coordinator_guard),
     db: AsyncSession = Depends(get_db),
