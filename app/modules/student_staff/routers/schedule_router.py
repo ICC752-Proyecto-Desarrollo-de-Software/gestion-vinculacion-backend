@@ -42,14 +42,14 @@ async def get_my_availability(
     "/availability/upload",
     response_model=AcademicScheduleResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Cargar horario académico mediante archivo Excel (.xlsx / .xls)",
+    summary="Cargar horario académico mediante archivo Excel (.xlsx) o HTML de Intranet",
 )
 async def upload_availability_excel(
     year: int = Form(..., ge=2000, le=2100, description="Año académico (ej: 2026)"),
     semester: int = Form(..., ge=1, le=2, description="Semestre académico (1 o 2)"),
     comments: str | None = Form(None, description="Comentarios opcionales"),
     file: UploadFile = File(
-        ..., description="Archivo de horario en formato .xlsx o .xls"
+        ..., description="Archivo de horario en formato .xlsx o HTML de Intranet"
     ),
     user: FirebaseUserSchema = Depends(student_staff_guard),
     db: AsyncSession = Depends(get_db),
