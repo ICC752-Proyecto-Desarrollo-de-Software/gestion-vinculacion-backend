@@ -6,7 +6,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth.repositories import auth_repository
 from app.modules.student_staff.models.academic_schedule_model import AcademicSchedule
 from app.modules.student_staff.models.class_block_model import ClassBlock
 from app.modules.student_staff.models.degree_model import Degree
@@ -21,11 +20,7 @@ async def get_student_staff_by_email(
     session: AsyncSession, email: str
 ) -> StudentStaff | None:
     """Busca el perfil de laborante correspondiente al correo electrónico autenticado."""
-    db_user = await auth_repository.get_user_by_email(session, email)
-    if not db_user:
-        return None
-
-    stmt = select(StudentStaff).where(StudentStaff.staff_id_user == db_user.id_user)
+    stmt = select(StudentStaff).where(StudentStaff.user.has(user_email=email))
     result = await session.execute(stmt)
     return result.scalars().first()
 

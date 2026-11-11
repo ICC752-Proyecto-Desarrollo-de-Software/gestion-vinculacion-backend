@@ -3,7 +3,7 @@ import re
 import zipfile
 from datetime import time
 from html.parser import HTMLParser
-from typing import ClassVar
+from typing import Final
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.exc import IntegrityError
@@ -26,7 +26,7 @@ from app.modules.student_staff.services.availability import (
 )
 from app.shared.time_utils import ensure_santiago, resolve_academic_period
 
-WEEKDAY_MAP: ClassVar[dict[str, int]] = {
+WEEKDAY_MAP: Final[dict[str, int]] = {
     "LUNES": 1,
     "MARTES": 2,
     "MIÉRCOLES": 3,
@@ -401,14 +401,16 @@ class ScheduleService:
             )
 
         staff = await self._get_staff_or_raise(user.email)
-        contents = await file.read()
-        if len(contents) > MAX_SCHEDULE_FILE_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="El archivo supera el tamaño máximo permitido de 5 MB.",
-            )
+        contents = bytearray()
+        while chunk := await file.read(1024 * 1024):
+            if len(contents) + len(chunk) > MAX_SCHEDULE_FILE_SIZE:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="El archivo supera el tamaño máximo permitido de 5 MB.",
+                )
+            contents.extend(chunk)
 
-        blocks = self.parse_excel_schedule(contents)
+        blocks = self.parse_excel_schedule(bytes(contents))
 
         updated_schedule = await schedule_repository.save_or_replace_schedule(
             self.session, staff.id_staff, year, semester, blocks, comments
