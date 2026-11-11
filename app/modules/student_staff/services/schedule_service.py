@@ -6,9 +6,11 @@ from html.parser import HTMLParser
 from typing import ClassVar
 
 from fastapi import HTTPException, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.modules.student_staff.models.academic_schedule_model import AcademicSchedule
 from app.modules.student_staff.repositories import schedule_repository
 from app.modules.student_staff.schemas.schedule_schema import (
     AcademicScheduleResponse,
@@ -18,6 +20,11 @@ from app.modules.student_staff.schemas.schedule_schema import (
     OverlappingBlockInfo,
     StaffAvailabilityResult,
 )
+from app.modules.student_staff.services.availability import (
+    find_overlapping_blocks,
+    iter_day_intervals,
+)
+from app.shared.time_utils import ensure_santiago, resolve_academic_period
 
 WEEKDAY_MAP: ClassVar[dict[str, int]] = {
     "LUNES": 1,
@@ -32,6 +39,9 @@ WEEKDAY_MAP: ClassVar[dict[str, int]] = {
 }
 
 TIME_PATTERN = re.compile(r"(\d{1,2})[:.](\d{2})")
+
+MAX_SCHEDULE_FILE_SIZE = 5 * 1024 * 1024
+OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 class UFROHTMLTableParser(HTMLParser):
@@ -86,11 +96,44 @@ class ScheduleService:
             )
         return staff
 
-    def _extract_rows_from_bytes(self, file_bytes: bytes) -> list[list[str]]:
-        """Extrae filas como matriz de texto desde .xlsx, .xls o exportaciones HTML de Intranet."""
-        rows: list[list[str]] = []
+    async def _commit_and_reload(
+        self,
+        schedule: AcademicSchedule,
+        staff_id: int,
+        year: int,
+        semester: int,
+    ) -> AcademicScheduleResponse:
+        """Confirma la transacción y recarga el horario con sus bloques actualizados."""
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "No se pudo guardar el horario: los bloques incumplen una "
+                    "restricción de integridad."
+                ),
+            ) from exc
 
-        # 1. Probar openpyxl (.xlsx binario real)
+        self.session.expire(schedule)
+
+        persisted = await schedule_repository.get_schedule_by_staff_and_period(
+            self.session, staff_id, year, semester
+        )
+        if not persisted:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="No fue posible recargar el horario recién guardado.",
+            )
+        return AcademicScheduleResponse.model_validate(persisted)
+
+    def _extract_rows_from_bytes(self, file_bytes: bytes) -> list[list[str]]:
+        """Extrae filas como matriz de texto desde .xlsx o exportaciones HTML de Intranet.
+
+        Los archivos .xls binarios antiguos (formato OLE) no están soportados; se
+        responde con un 400 claro para que el usuario los convierta a .xlsx.
+        """
         if file_bytes.startswith(b"PK\x03\x04"):
             try:
                 from openpyxl import load_workbook
@@ -98,45 +141,37 @@ class ScheduleService:
                 wb = load_workbook(filename=io.BytesIO(file_bytes), data_only=True)
                 sheet = wb.active
                 if sheet:
-                    for r in sheet.iter_rows(values_only=True):
-                        rows.append(
-                            [str(c).strip() if c is not None else "" for c in r]
-                        )
+                    rows = [
+                        [str(c).strip() if c is not None else "" for c in r]
+                        for r in sheet.iter_rows(values_only=True)
+                    ]
                     if rows:
                         return rows
             except zipfile.BadZipFile, OSError, KeyError, ValueError:
                 pass
 
-        # 2. Probar si es HTML de Intranet UFRO (.xls que en realidad es HTML)
-        content_str = ""
-        try:
-            content_str = file_bytes.decode("utf-8", errors="ignore")
-        except UnicodeDecodeError, ValueError:
-            pass
+        if file_bytes.startswith(OLE_SIGNATURE):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Los archivos .xls binarios no están soportados. "
+                    "Convierta el horario a .xlsx o expórtelo como HTML."
+                ),
+            )
 
-        if "<table" in content_str.lower() or "<tr" in content_str.lower():
-            parser = UFROHTMLTableParser()
-            parser.feed(content_str)
-            if parser.rows:
-                return parser.rows
+        for encoding in ("utf-8", "latin-1"):
+            try:
+                content_str = file_bytes.decode(encoding)
+            except UnicodeDecodeError:
+                continue
 
-        # 3. Probar xlrd (.xls binario antiguo) si estuviera disponible
-        try:
-            import xlrd
+            if "<table" in content_str.lower() or "<tr" in content_str.lower():
+                parser = UFROHTMLTableParser()
+                parser.feed(content_str)
+                if parser.rows:
+                    return parser.rows
 
-            book = xlrd.open_workbook(file_contents=file_bytes)
-            sheet = book.sheet_by_index(0)
-            for r in range(sheet.nrows):
-                row_vals = [
-                    str(sheet.cell_value(r, c)).strip() for c in range(sheet.ncols)
-                ]
-                rows.append(row_vals)
-            if rows:
-                return rows
-        except ImportError, OSError, ValueError:
-            pass
-
-        return rows
+        return []
 
     def parse_excel_schedule(self, file_bytes: bytes) -> list[ClassBlockCreate]:
         """Procesa los bytes de la planilla y extrae los bloques de clase ocupados."""
@@ -367,12 +402,20 @@ class ScheduleService:
 
         staff = await self._get_staff_or_raise(user.email)
         contents = await file.read()
+        if len(contents) > MAX_SCHEDULE_FILE_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El archivo supera el tamaño máximo permitido de 5 MB.",
+            )
+
         blocks = self.parse_excel_schedule(contents)
 
         updated_schedule = await schedule_repository.save_or_replace_schedule(
             self.session, staff.id_staff, year, semester, blocks, comments
         )
-        return AcademicScheduleResponse.model_validate(updated_schedule)
+        return await self._commit_and_reload(
+            updated_schedule, staff.id_staff, year, semester
+        )
 
     async def update_my_schedule(
         self,
@@ -392,7 +435,9 @@ class ScheduleService:
             blocks_data,
             comments,
         )
-        return AcademicScheduleResponse.model_validate(updated_schedule)
+        return await self._commit_and_reload(
+            updated_schedule, staff.id_staff, year, semester
+        )
 
     async def update_schedule_comments_only(
         self,
@@ -411,7 +456,9 @@ class ScheduleService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No existe un horario registrado para el periodo {year}-{semester}.",
             )
-        return AcademicScheduleResponse.model_validate(updated_schedule)
+        return await self._commit_and_reload(
+            updated_schedule, staff.id_staff, year, semester
+        )
 
     async def delete_schedule_comments(
         self, user: FirebaseUserSchema, year: int, semester: int
@@ -437,14 +484,14 @@ class ScheduleService:
         self, payload: AvailabilityCheckRequest
     ) -> AvailabilityCheckResponse:
         """Realiza la verificación masiva de traslapes de horario para laborantes."""
-        req_year = payload.year or payload.start_datetime.year
-        req_semester = payload.semester or (
-            1 if payload.start_datetime.month <= 7 else 2
-        )
+        start_datetime = ensure_santiago(payload.start_datetime)
+        end_datetime = ensure_santiago(payload.end_datetime)
 
-        target_weekday = payload.start_datetime.isoweekday()
-        start_time_req = payload.start_datetime.time()
-        end_time_req = payload.end_datetime.time()
+        default_year, default_semester = resolve_academic_period(start_datetime)
+        req_year = payload.year or default_year
+        req_semester = payload.semester or default_semester
+
+        intervals = list(iter_day_intervals(start_datetime, end_datetime))
 
         (
             staff_members,
@@ -456,33 +503,21 @@ class ScheduleService:
             faculty_ids=payload.faculty_ids,
         )
 
+        schedules_by_staff = (
+            await schedule_repository.get_schedules_by_staff_ids_and_period(
+                self.session,
+                [staff.id_staff for staff in staff_members],
+                req_year,
+                req_semester,
+            )
+        )
+
         results: list[StaffAvailabilityResult] = []
 
         for staff in staff_members:
-            schedule = await schedule_repository.get_schedule_by_staff_and_period(
-                self.session, staff.id_staff, req_year, req_semester
-            )
-
-            overlapping_blocks: list[OverlappingBlockInfo] = []
-            is_busy = False
-
-            if schedule and schedule.class_blocks:
-                for block in schedule.class_blocks:
-                    if (
-                        block.block_weekday == target_weekday
-                        and block.block_start_time < end_time_req
-                        and block.block_end_time > start_time_req
-                    ):
-                        is_busy = True
-                        overlapping_blocks.append(
-                            OverlappingBlockInfo(
-                                block_subject_name=block.block_subject_name,
-                                block_subject_code=block.block_subject_code,
-                                block_weekday=block.block_weekday,
-                                block_start_time=block.block_start_time,
-                                block_end_time=block.block_end_time,
-                            )
-                        )
+            schedule = schedules_by_staff.get(staff.id_staff)
+            blocks = schedule.class_blocks if schedule else []
+            overlapping_blocks = find_overlapping_blocks(blocks, intervals)
 
             staff_name = None
             staff_email = None
@@ -497,14 +532,24 @@ class ScheduleService:
                     id_staff=staff.id_staff,
                     staff_name=staff_name,
                     staff_email=staff_email,
-                    is_busy=is_busy,
-                    overlapping_blocks=overlapping_blocks,
+                    has_schedule=schedule is not None,
+                    is_busy=bool(overlapping_blocks),
+                    overlapping_blocks=[
+                        OverlappingBlockInfo(
+                            block_subject_name=block.block_subject_name,
+                            block_subject_code=block.block_subject_code,
+                            block_weekday=block.block_weekday,
+                            block_start_time=block.block_start_time,
+                            block_end_time=block.block_end_time,
+                        )
+                        for block in overlapping_blocks
+                    ],
                 )
             )
 
         return AvailabilityCheckResponse(
-            start_datetime=payload.start_datetime,
-            end_datetime=payload.end_datetime,
+            start_datetime=start_datetime,
+            end_datetime=end_datetime,
             year=req_year,
             semester=req_semester,
             results=results,
