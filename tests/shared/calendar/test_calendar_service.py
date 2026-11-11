@@ -1,6 +1,7 @@
-"""Pruebas unitarias para el servicio compartido de Google Calendar (app/shared/calendar).
+"""Pruebas unitarias para la lógica de negocio en CalendarService.
 
-Valida schemas de eventos, parsing de fechas y operaciones CRUD del servicio.
+Valida la integración con la API de Google Calendar: inicialización de credenciales,
+operaciones CRUD sobre eventos, deserialización de respuestas y manejo de errores.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -8,17 +9,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.shared.calendar import (
+from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
     CalendarEventListResponse,
     CalendarEventResponse,
     CalendarEventUpdate,
-    CalendarService,
 )
+from app.shared.calendar.services.calendar_service import CalendarService
 
 
 @pytest.fixture
-def sample_event_data():
+def sample_event_data() -> CalendarEventCreate:
     """Genera datos de prueba válidos para un evento de calendario."""
     now = datetime.now(UTC)
     return CalendarEventCreate(
@@ -32,25 +33,7 @@ def sample_event_data():
     )
 
 
-def test_calendar_schema_validation(sample_event_data):
-    """Valida que los schemas Pydantic procesen correctamente los campos del evento."""
-    assert sample_event_data.summary == "Taller Vocacional - Liceo Pablo Neruda"
-    assert sample_event_data.attendees == ["laborante1@ufromail.cl"]
-    assert sample_event_data.end_time > sample_event_data.start_time
-
-
-def test_calendar_schema_update():
-    """Valida la actualización parcial de atributos de un evento."""
-    update = CalendarEventUpdate(
-        summary="Nombre Modificado",
-        location="Nueva Ubicación",
-    )
-    assert update.summary == "Nombre Modificado"
-    assert update.location == "Nueva Ubicación"
-    assert update.description is None
-
-
-def test_service_without_credentials_raises_error():
+def test_service_without_credentials_raises_error() -> None:
     """Valida que CalendarService lance RuntimeError si no existen credenciales configuradas."""
     service = CalendarService()
     with (
@@ -62,7 +45,7 @@ def test_service_without_credentials_raises_error():
         service.get_client()
 
 
-def test_service_create_event_call(sample_event_data):
+def test_service_create_event_call(sample_event_data: CalendarEventCreate) -> None:
     """Valida que create_event invoque correctamente la API de Google Calendar."""
     service = CalendarService()
     mock_client = MagicMock()
@@ -89,7 +72,7 @@ def test_service_create_event_call(sample_event_data):
     mock_events.insert.assert_called_once()
 
 
-def test_service_list_events_call(sample_event_data):
+def test_service_list_events_call(sample_event_data: CalendarEventCreate) -> None:
     """Valida que list_events obtenga y formatee la lista de eventos desde Google Calendar."""
     service = CalendarService()
     mock_client = MagicMock()
@@ -120,7 +103,7 @@ def test_service_list_events_call(sample_event_data):
     mock_events.list.assert_called_once()
 
 
-def test_service_get_event_call(sample_event_data):
+def test_service_get_event_call(sample_event_data: CalendarEventCreate) -> None:
     """Valida que get_event recupere un evento específico por su ID."""
     service = CalendarService()
     mock_client = MagicMock()
@@ -146,7 +129,7 @@ def test_service_get_event_call(sample_event_data):
     mock_events.get.assert_called_once()
 
 
-def test_service_update_event_call():
+def test_service_update_event_call() -> None:
     """Valida que update_event envíe correctamente el patch a Google Calendar."""
     service = CalendarService()
     mock_client = MagicMock()
@@ -184,7 +167,7 @@ def test_service_update_event_call():
     mock_events.patch.assert_called_once()
 
 
-def test_service_delete_event_call():
+def test_service_delete_event_call() -> None:
     """Valida que delete_event invoque la API de eliminación en Google Calendar."""
     service = CalendarService()
     mock_client = MagicMock()

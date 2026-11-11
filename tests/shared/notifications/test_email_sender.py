@@ -1,3 +1,9 @@
+"""Pruebas unitarias para los emisores de correo SMTP y Logging.
+
+Valida el comportamiento asíncrono de reintentos ante fallos transitorios, omisión de fallos
+permanentes, protección de credenciales en logs y control de aborto de lotes.
+"""
+
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,6 +28,7 @@ BODY = "cuerpo-secreto-del-mensaje"
 
 
 def _message(to: str = "a@ufromail.cl") -> EmailMessage:
+    """Construye un mensaje de correo básico para pruebas."""
     message = EmailMessage()
     message["Subject"] = "Asunto de prueba"
     message["To"] = to
@@ -30,10 +37,12 @@ def _message(to: str = "a@ufromail.cl") -> EmailMessage:
 
 
 def _sender() -> SmtpEmailSender:
+    """Instancia un cliente SmtpEmailSender con parámetros simulados."""
     return SmtpEmailSender("smtp.test", 587, "user@test", SecretStr(PASSWORD))
 
 
-def _smtp_mock(**send_kwargs):
+def _smtp_mock(**send_kwargs: object) -> tuple[MagicMock, MagicMock]:
+    """Genera mocks de clase e instancia para aiosmtplib.SMTP."""
     instance = MagicMock()
     instance.connect = AsyncMock()
     instance.login = AsyncMock()
@@ -46,7 +55,8 @@ def _smtp_mock(**send_kwargs):
 @pytest.mark.parametrize(
     "error", [SMTPResponseException(451, "later"), SMTPServerDisconnected("bye")]
 )
-async def test_smtp_retries_transient_errors(error):
+async def test_smtp_retries_transient_errors(error: Exception) -> None:
+    """Valida que SMTP reintente ante errores transitorios y se rinda tras agotar reintentos."""
     # Se recupera: falla una vez y luego envía
     smtp_class, instance = _smtp_mock(side_effect=[error, None])
     sleep = AsyncMock()
@@ -72,7 +82,8 @@ async def test_smtp_retries_transient_errors(error):
 
 
 @pytest.mark.anyio
-async def test_smtp_permanent_error_skips_to_next():
+async def test_smtp_permanent_error_skips_to_next() -> None:
+    """Valida que un error permanente descarte el correo actual y prosiga con el siguiente."""
     smtp_class, instance = _smtp_mock(
         side_effect=[SMTPResponseException(550, "no such user"), None]
     )
@@ -88,7 +99,8 @@ async def test_smtp_permanent_error_skips_to_next():
 
 
 @pytest.mark.anyio
-async def test_smtp_logs_never_include_password_or_body():
+async def test_smtp_logs_never_include_password_or_body() -> None:
+    """Valida que los logs nunca expongan contraseñas o el cuerpo del mensaje confidencial."""
     smtp_class, instance = _smtp_mock()
     instance.login = AsyncMock(side_effect=SMTPAuthenticationError(535, "bad"))
     records: list[str] = []
@@ -108,7 +120,8 @@ async def test_smtp_logs_never_include_password_or_body():
 
 
 @pytest.mark.anyio
-async def test_logging_sender_logs_subject_and_recipient():
+async def test_logging_sender_logs_subject_and_recipient() -> None:
+    """Valida que LoggingEmailSender registre asunto y destinatario sin cuerpo en nivel INFO."""
     records: list[str] = []
     sink_id = logger.add(lambda m: records.append(str(m)), level="INFO")
     try:
@@ -122,7 +135,8 @@ async def test_logging_sender_logs_subject_and_recipient():
 
 
 @pytest.mark.anyio
-async def test_smtp_auth_failure_aborts_batch_and_closes_connection():
+async def test_smtp_auth_failure_aborts_batch_and_closes_connection() -> None:
+    """Valida que un fallo de autenticación aborte el lote completo y cierre la conexión."""
     smtp_class, instance = _smtp_mock()
     instance.login = AsyncMock(side_effect=SMTPAuthenticationError(535, "bad"))
     sleep = AsyncMock()

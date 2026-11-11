@@ -1,5 +1,10 @@
-"""Pruebas unitarias para los guards con verificación en base de datos y auto-registro en verify."""
+"""Pruebas unitarias para los guards de autenticación y lógica de verificación de usuarios.
 
+Valida la resolución de permisos en base de datos para coordinadores y laborantes,
+el rechazo de roles no autorizados y el auto-registro condicional en verify_user.
+"""
+
+from collections.abc import Generator
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,7 +20,7 @@ from app.core.config import settings
 
 
 @pytest.fixture(autouse=True)
-def mock_institutional_domains():
+def mock_institutional_domains() -> Generator[None]:
     """Asegura que los dominios institucionales de settings sean consistentes durante los tests."""
     with (
         patch.object(settings, "COORDINATOR_VALID_EMAIL", "@ufrontera.cl"),
@@ -25,7 +30,8 @@ def mock_institutional_domains():
 
 
 @pytest.fixture
-def coordinator_firebase_user():
+def coordinator_firebase_user() -> FirebaseUserSchema:
+    """Genera usuario simulado de Firebase con rol coordinador."""
     return FirebaseUserSchema(
         uid="coord-uid",
         email="coordinador@ufrontera.cl",
@@ -34,7 +40,8 @@ def coordinator_firebase_user():
 
 
 @pytest.fixture
-def student_firebase_user():
+def student_firebase_user() -> FirebaseUserSchema:
+    """Genera usuario simulado de Firebase con rol laborante."""
     return FirebaseUserSchema(
         uid="student-uid",
         email="estudiante@ufromail.cl",
@@ -46,7 +53,9 @@ def student_firebase_user():
 
 
 @pytest.mark.anyio
-async def test_coordinator_guard_user_not_in_db(coordinator_firebase_user):
+async def test_coordinator_guard_user_not_in_db(
+    coordinator_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que coordinator_guard rechace (403) si el usuario no existe en la BD."""
     mock_db = AsyncMock()
 
@@ -63,7 +72,9 @@ async def test_coordinator_guard_user_not_in_db(coordinator_firebase_user):
 
 
 @pytest.mark.anyio
-async def test_coordinator_guard_user_is_not_coordinator(coordinator_firebase_user):
+async def test_coordinator_guard_user_is_not_coordinator(
+    coordinator_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que coordinator_guard rechace (403) a un usuario registrado que no es coordinador."""
     mock_db = AsyncMock()
     fake_role = Role(id_role=2, role_type="laborante")
@@ -90,7 +101,9 @@ async def test_coordinator_guard_user_is_not_coordinator(coordinator_firebase_us
 
 
 @pytest.mark.anyio
-async def test_coordinator_guard_success_with_role(coordinator_firebase_user):
+async def test_coordinator_guard_success_with_role(
+    coordinator_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que coordinator_guard apruebe a un usuario con rol de coordinador en la BD."""
     mock_db = AsyncMock()
     fake_role = Role(id_role=1, role_type="coordinador")
@@ -115,8 +128,8 @@ async def test_coordinator_guard_success_with_role(coordinator_firebase_user):
 
 @pytest.mark.anyio
 async def test_coordinator_guard_success_with_coordinator_model(
-    coordinator_firebase_user,
-):
+    coordinator_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que coordinator_guard apruebe a un usuario que posee extensión Coordinator."""
     mock_db = AsyncMock()
     fake_user = User(
@@ -142,7 +155,9 @@ async def test_coordinator_guard_success_with_coordinator_model(
 
 
 @pytest.mark.anyio
-async def test_student_staff_guard_user_not_in_db(student_firebase_user):
+async def test_student_staff_guard_user_not_in_db(
+    student_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que student_staff_guard rechace (403) si el laborante no está registrado en la BD."""
     mock_db = AsyncMock()
 
@@ -159,7 +174,9 @@ async def test_student_staff_guard_user_not_in_db(student_firebase_user):
 
 
 @pytest.mark.anyio
-async def test_student_staff_guard_user_is_not_student(student_firebase_user):
+async def test_student_staff_guard_user_is_not_student(
+    student_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que student_staff_guard rechace (403) a un usuario que no tiene rol de laborante."""
     mock_db = AsyncMock()
     fake_role = Role(id_role=1, role_type="coordinador")
@@ -185,7 +202,9 @@ async def test_student_staff_guard_user_is_not_student(student_firebase_user):
 
 
 @pytest.mark.anyio
-async def test_student_staff_guard_success(student_firebase_user):
+async def test_student_staff_guard_success(
+    student_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que student_staff_guard apruebe a un usuario con rol de laborante en la BD."""
     mock_db = AsyncMock()
     fake_role = Role(id_role=2, role_type="laborante")
@@ -211,7 +230,9 @@ async def test_student_staff_guard_success(student_firebase_user):
 
 
 @pytest.mark.anyio
-async def test_verify_user_student_first_login_auto_registers(student_firebase_user):
+async def test_verify_user_student_first_login_auto_registers(
+    student_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que el primer login de un estudiante (@ufromail.cl) cree automáticamente el usuario en PostgreSQL."""
     mock_db = AsyncMock()
     fake_role = Role(id_role=2, role_type="laborante")
@@ -250,8 +271,8 @@ async def test_verify_user_student_first_login_auto_registers(student_firebase_u
 
 @pytest.mark.anyio
 async def test_verify_user_student_subsequent_login_does_not_duplicate(
-    student_firebase_user,
-):
+    student_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que en logins posteriores de un estudiante no se vuelva a llamar a create_user."""
     mock_db = AsyncMock()
     existing_user = User(
@@ -281,7 +302,9 @@ async def test_verify_user_student_subsequent_login_does_not_duplicate(
 
 
 @pytest.mark.anyio
-async def test_verify_user_coordinator_not_in_db_fails(coordinator_firebase_user):
+async def test_verify_user_coordinator_not_in_db_fails(
+    coordinator_firebase_user: FirebaseUserSchema,
+) -> None:
     """Valida que un coordinador que no está pre-registrado en la BD sea rechazado con 403."""
     mock_db = AsyncMock()
 

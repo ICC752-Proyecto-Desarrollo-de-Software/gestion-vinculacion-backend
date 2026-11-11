@@ -1,3 +1,9 @@
+"""Pruebas unitarias para NotificationService y el encolamiento de tareas en segundo plano.
+
+Valida la deduplicación de destinatarios, tolerancia a cabeceras corruptas, manejo de listas
+vacías, cabecera Reply-To opcional y resiliencia ante excepciones del emisor.
+"""
+
 from datetime import datetime
 
 import pytest
@@ -9,9 +15,13 @@ from app.shared.notifications.schemas.notification_schema import (
     RecipientInfo,
 )
 from app.shared.notifications.services.notification_service import NotificationService
+from tests.conftest import FailingEmailSender, InMemoryEmailSender
 
 
-def _payload(coordinator_email: str | None = "coord@ufrontera.cl"):
+def _payload(
+    coordinator_email: str | None = "coord@ufrontera.cl",
+) -> ActivityCancelledPayload:
+    """Construye un payload de actividad cancelada para pruebas."""
     return ActivityCancelledPayload(
         activity=ActivityInfo(
             title="Feria vocacional",
@@ -24,7 +34,10 @@ def _payload(coordinator_email: str | None = "coord@ufrontera.cl"):
 
 
 @pytest.mark.anyio
-async def test_notify_builds_one_message_per_unique_recipient(memory_email_sender):
+async def test_notify_builds_one_message_per_unique_recipient(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que se genere exactamente un mensaje por destinatario único insensible a mayúsculas."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, memory_email_sender)
     recipients = [
@@ -45,7 +58,10 @@ async def test_notify_builds_one_message_per_unique_recipient(memory_email_sende
 
 
 @pytest.mark.anyio
-async def test_notify_bad_recipient_does_not_drop_the_others(memory_email_sender):
+async def test_notify_bad_recipient_does_not_drop_the_others(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que un destinatario con caracteres inválidos de cabecera no interrumpa al resto."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, memory_email_sender)
     recipients = [
@@ -64,7 +80,10 @@ async def test_notify_bad_recipient_does_not_drop_the_others(memory_email_sender
 
 
 @pytest.mark.anyio
-async def test_notify_without_recipients_enqueues_nothing(memory_email_sender):
+async def test_notify_without_recipients_enqueues_nothing(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que listas vacías o destinatarios sin correo no encolen tareas."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, memory_email_sender)
 
@@ -75,7 +94,10 @@ async def test_notify_without_recipients_enqueues_nothing(memory_email_sender):
 
 
 @pytest.mark.anyio
-async def test_reply_to_omitted_without_coordinator_email(memory_email_sender):
+async def test_reply_to_omitted_without_coordinator_email(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que la cabecera Reply-To se omita si el coordinador no registra correo."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, memory_email_sender)
 
@@ -88,7 +110,10 @@ async def test_reply_to_omitted_without_coordinator_email(memory_email_sender):
 
 
 @pytest.mark.anyio
-async def test_sender_failure_does_not_raise(failing_email_sender):
+async def test_sender_failure_does_not_raise(
+    failing_email_sender: FailingEmailSender,
+) -> None:
+    """Valida que errores en la emisión del correo no escalen hacia la invocación principal."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, failing_email_sender)
 
@@ -99,7 +124,10 @@ async def test_sender_failure_does_not_raise(failing_email_sender):
 
 
 @pytest.mark.anyio
-async def test_enqueue_never_raises(memory_email_sender):
+async def test_enqueue_never_raises(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que encolar notificaciones no lance excepciones incluso con payload nulo."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, memory_email_sender)
 

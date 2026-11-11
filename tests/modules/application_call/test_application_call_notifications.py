@@ -1,4 +1,11 @@
+"""Pruebas unitarias para las notificaciones automáticas en el flujo de convocatorias.
+
+Valida el envío de correos ante apertura de convocatorias, asignación directa y confirmación
+de selecciones, garantizando resiliencia frente a fallos externos y exclusión de participantes retirados.
+"""
+
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -41,7 +48,8 @@ REPO_PATH = (
 
 
 @pytest.fixture
-def mock_session():
+def mock_session() -> AsyncMock:
+    """Genera una sesión mock asíncrona de base de datos."""
     session = AsyncMock()
     session.commit = AsyncMock()
     session.rollback = AsyncMock()
@@ -49,7 +57,8 @@ def mock_session():
 
 
 @pytest.fixture
-def activity():
+def activity() -> Activity:
+    """Genera una actividad base de prueba."""
     start = datetime.now(UTC) + timedelta(days=2)
     return Activity(
         id_activity="act-001",
@@ -63,6 +72,7 @@ def activity():
 
 
 def _staff(name: str, email: str | None, with_user: bool = True) -> MagicMock:
+    """Construye un mock de StudentStaff con usuario asociado."""
     staff = MagicMock()
     staff.id_staff = 1
     if with_user:
@@ -77,6 +87,7 @@ def _staff(name: str, email: str | None, with_user: bool = True) -> MagicMock:
 
 
 def _call_with_degrees(degree_names: list[str]) -> MagicMock:
+    """Construye un mock de ApplicationCall asociado a una lista de nombres de carrera."""
     call = MagicMock(spec=ApplicationCall)
     call.id_call = 1
     call.call_id_activity = "act-001"
@@ -92,7 +103,13 @@ def _call_with_degrees(degree_names: list[str]) -> MagicMock:
     return call
 
 
-def _configure_repo(mock_repo, activity, call, eligible):
+def _configure_repo(
+    mock_repo: Any,
+    activity: Activity,
+    call: MagicMock,
+    eligible: AsyncMock,
+) -> None:
+    """Configura los retornos estándar para los métodos del repositorio de convocatorias."""
     mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
     mock_repo.get_degrees_by_ids = AsyncMock(return_value=[MagicMock(id_degree=1)])
     mock_repo.create_call = AsyncMock(return_value=call)
@@ -100,6 +117,21 @@ def _configure_repo(mock_repo, activity, call, eligible):
     mock_repo.get_call_by_id = AsyncMock(return_value=call)
     mock_repo.count_applications_by_call = AsyncMock(return_value={})
     mock_repo.get_eligible_staff_by_degree_ids = eligible
+
+
+def _application(app_id: int, status: ApplicationStatus, email: str) -> MagicMock:
+    """Construye un mock de CallApplication con estado y correo configurados."""
+    application = MagicMock()
+    application.id_application = app_id
+    application.application_status = status
+    application.application_id_call = 1
+    application.application_id_staff = app_id
+    application.student_staff = _staff("Laborante Uno", email)
+    return application
+
+
+class _DnsError(Exception):
+    """Error simulado de resolución DNS o red para Calendar."""
 
 
 @pytest.mark.anyio
@@ -111,8 +143,13 @@ def _configure_repo(mock_repo, activity, call, eligible):
     ],
 )
 async def test_create_call_notifies_eligible_staff(
-    mock_session, activity, degree_ids, expected_query_arg, expected_degree_names
-):
+    mock_session: AsyncMock,
+    activity: Activity,
+    degree_ids: list[int],
+    expected_query_arg: list[int] | None,
+    expected_degree_names: list[str],
+) -> None:
+    """Valida que la creación de una convocatoria notifique por correo a los laborantes elegibles."""
     notification_service = MagicMock(spec=NotificationService)
     calendar = MagicMock()
     calendar.get_event.return_value = MagicMock(
@@ -143,17 +180,16 @@ async def test_create_call_notifies_eligible_staff(
     assert payload.activity.title == "Feria Científica"
 
 
-class _DnsError(Exception):
-    """Error ajeno a OSError/RuntimeError/ValueError (p. ej. DNS o RefreshError)."""
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "calendar_error", [RuntimeError("Calendar caído"), _DnsError("sin DNS")]
 )
 async def test_create_call_calendar_failure_uses_fallback_title(
-    mock_session, activity, calendar_error
-):
+    mock_session: AsyncMock,
+    activity: Activity,
+    calendar_error: Exception,
+) -> None:
+    """Valida que si falla la consulta a Calendar se use un título de respaldo sin abortar."""
     notification_service = MagicMock(spec=NotificationService)
     calendar = MagicMock()
     calendar.get_event.side_effect = calendar_error
@@ -173,8 +209,10 @@ async def test_create_call_calendar_failure_uses_fallback_title(
 
 @pytest.mark.anyio
 async def test_create_call_recipient_query_failure_does_not_break_response(
-    mock_session, activity
-):
+    mock_session: AsyncMock,
+    activity: Activity,
+) -> None:
+    """Valida que un fallo al consultar los destinatarios no impida crear la convocatoria."""
     notification_service = MagicMock(spec=NotificationService)
     service = ApplicationCallService(mock_session, MagicMock(), notification_service)
     eligible = AsyncMock(side_effect=RuntimeError("fallo de BD"))
@@ -188,18 +226,12 @@ async def test_create_call_recipient_query_failure_does_not_break_response(
     notification_service.notify_call_opened.assert_not_called()
 
 
-def _application(app_id: int, status: ApplicationStatus, email: str) -> MagicMock:
-    application = MagicMock()
-    application.id_application = app_id
-    application.application_status = status
-    application.application_id_call = 1
-    application.application_id_staff = app_id
-    application.student_staff = _staff("Laborante Uno", email)
-    return application
-
-
 @pytest.mark.anyio
-async def test_confirm_selection_notifies_only_newly_selected(mock_session, activity):
+async def test_confirm_selection_notifies_only_newly_selected(
+    mock_session: AsyncMock,
+    activity: Activity,
+) -> None:
+    """Valida que la confirmación de selección solo notifique a los postulantes que no estaban seleccionados previamente."""
     notification_service = MagicMock(spec=NotificationService)
     service = ApplicationCallService(mock_session, None, notification_service)
     call = _call_with_degrees([])
@@ -234,8 +266,12 @@ async def test_confirm_selection_notifies_only_newly_selected(mock_session, acti
     ],
 )
 async def test_update_application_status_notifies_only_on_selected(
-    mock_session, activity, new_status, should_notify
-):
+    mock_session: AsyncMock,
+    activity: Activity,
+    new_status: ApplicationStatus,
+    should_notify: bool,
+) -> None:
+    """Valida que la actualización individual de estado notifique únicamente al cambiar a SELECTED."""
     notification_service = MagicMock(spec=NotificationService)
     service = ApplicationCallService(mock_session, None, notification_service)
     call = _call_with_degrees([])
@@ -275,8 +311,13 @@ async def test_update_application_status_notifies_only_on_selected(
     ],
 )
 async def test_assign_staff_directly_notifies_only_scheduled(
-    mock_session, activity, status, ends_in_past, should_notify
-):
+    mock_session: AsyncMock,
+    activity: Activity,
+    status: ActivityStatus,
+    ends_in_past: bool,
+    should_notify: bool,
+) -> None:
+    """Valida que la asignación directa de laborante solo emita notificación si la actividad está programada y a futuro."""
     notification_service = MagicMock(spec=NotificationService)
     service = ApplicationCallService(mock_session, None, notification_service)
     activity.activity_status = status
@@ -303,8 +344,12 @@ async def test_assign_staff_directly_notifies_only_scheduled(
 
 
 @pytest.mark.anyio
-async def test_list_activity_recipients_excludes_dropped_staff(mock_session):
-    def _row(email, attended):
+async def test_list_activity_recipients_excludes_dropped_staff(
+    mock_session: AsyncMock,
+) -> None:
+    """Valida que la lista de destinatarios excluya a los laborantes con inasistencia registrada."""
+
+    def _row(email: str, attended: bool | None) -> MagicMock:
         user = MagicMock(user_name="N", user_lastname="A", user_email=email)
         return MagicMock(
             act_staff_attended=attended,
