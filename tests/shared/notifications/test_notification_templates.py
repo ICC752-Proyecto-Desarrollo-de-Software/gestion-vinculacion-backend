@@ -1,4 +1,12 @@
+"""Pruebas unitarias para el renderizado de plantillas de notificación por correo.
+
+Valida el formateo en español para fechas, horas de Chile y montos CLP, sanitización
+de cabeceras contra inyecciones CRLF, renderizado HTML y texto plano por tipo de notificación
+y escape seguro contra XSS.
+"""
+
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -21,7 +29,8 @@ from app.shared.notifications.services.template_renderer_service import (
 INVITATIONS_URL = "https://front.test/invitaciones"
 
 
-def _activity(**overrides) -> ActivityInfo:
+def _activity(**overrides: Any) -> ActivityInfo:
+    """Construye un objeto ActivityInfo con valores por defecto para pruebas."""
     data = {
         "title": "Feria Científica",
         "description": "Descripción de la feria",
@@ -37,7 +46,8 @@ def _activity(**overrides) -> ActivityInfo:
     return ActivityInfo(**data)
 
 
-def test_format_datetime_es_uses_santiago_offsets():
+def test_format_datetime_es_uses_santiago_offsets() -> None:
+    """Valida el cálculo horario en huso horario América/Santiago en verano e invierno."""
     assert (
         format_datetime_es(datetime(2026, 11, 10, 12, 0, tzinfo=UTC))
         == "martes 10 de noviembre de 2026, 09:00"
@@ -48,14 +58,16 @@ def test_format_datetime_es_uses_santiago_offsets():
     )
 
 
-def test_naive_datetime_is_treated_as_santiago_time():
+def test_naive_datetime_is_treated_as_santiago_time() -> None:
+    """Valida que una fecha sin zona horaria sea tratada asumiendo horario de Santiago."""
     assert (
         format_datetime_es(datetime(2026, 11, 10, 9, 0))
         == "martes 10 de noviembre de 2026, 09:00"
     )
 
 
-def test_format_date_clp_and_sanitize_header():
+def test_format_date_clp_and_sanitize_header() -> None:
+    """Valida formateo de moneda CLP, fechas en texto y reemplazo de CRLF en cabeceras."""
     assert format_date_es(datetime(2026, 11, 10, 12, 0, tzinfo=UTC)) == (
         "10 de noviembre de 2026"
     )
@@ -107,7 +119,17 @@ def test_format_date_clp_and_sanitize_header():
         ),
     ],
 )
-def test_render_each_notification_type(payload, expected_subject, expected_extras):
+def test_render_each_notification_type(
+    payload: (
+        CallOpenedPayload
+        | StaffAssignedPayload
+        | ActivityCancelledPayload
+        | ActivityRescheduledPayload
+    ),
+    expected_subject: str,
+    expected_extras: list[str],
+) -> None:
+    """Valida el asunto y contenido para cada plantilla de notificación."""
     out = TemplateRenderer(INVITATIONS_URL).render(
         payload, RecipientInfo(name="Ana Pérez", email="ana@ufromail.cl")
     )
@@ -120,7 +142,8 @@ def test_render_each_notification_type(payload, expected_subject, expected_extra
     assert "calendar.google.com" not in out.html
 
 
-def test_payment_and_coordinator_are_shown_only_when_present():
+def test_payment_and_coordinator_are_shown_only_when_present() -> None:
+    """Valida que los campos de pago y coordinador aparezcan únicamente si tienen valor asignado."""
     renderer = TemplateRenderer(INVITATIONS_URL)
     recipient = RecipientInfo(name="Ana Pérez", email="ana@ufromail.cl")
     full = renderer.render(ActivityCancelledPayload(activity=_activity()), recipient)
@@ -137,7 +160,8 @@ def test_payment_and_coordinator_are_shown_only_when_present():
     assert "Coordinador" not in bare.text
 
 
-def test_untrusted_title_is_escaped_and_sanitized():
+def test_untrusted_title_is_escaped_and_sanitized() -> None:
+    """Valida escape HTML contra XSS y sanitización de retorno de carro en asuntos."""
     renderer = TemplateRenderer(INVITATIONS_URL)
     recipient = RecipientInfo(name="Ana Pérez", email="ana@ufromail.cl")
     payload = ActivityCancelledPayload(

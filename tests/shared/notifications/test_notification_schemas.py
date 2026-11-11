@@ -1,3 +1,9 @@
+"""Pruebas unitarias para los esquemas y utilidades de limpieza de notificaciones.
+
+Valida la función clean_description para sanitizar texto plano, remover participantes
+convocados en la descripción de Calendar y transformar etiquetas HTML.
+"""
+
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -32,8 +38,8 @@ END = START + timedelta(hours=2)
         (None, ""),
     ],
 )
-def test_clean_description(raw, expected):
-    """La descripción queda en texto plano y sin la lista de participantes."""
+def test_clean_description(raw: str | None, expected: str) -> None:
+    """Valida que la descripción quede en texto plano y sin la lista de participantes convocados."""
     assert clean_description(raw) == expected
     info = ActivityInfo(
         title="T",

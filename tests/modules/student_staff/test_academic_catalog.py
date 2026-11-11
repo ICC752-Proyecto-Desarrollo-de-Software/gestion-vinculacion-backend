@@ -3,6 +3,7 @@
 Valida esquemas Pydantic, lógica del servicio y endpoints de la API /api/academic.
 """
 
+from collections.abc import Generator
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,7 +21,21 @@ from app.modules.student_staff.schemas.academic_schema import (
 from app.modules.student_staff.services.academic_service import AcademicService
 
 
-def test_faculty_response_schema():
+@pytest.fixture
+def mock_db() -> AsyncMock:
+    """Provee un mock de sesión asíncrona de base de datos."""
+    return AsyncMock()
+
+
+@pytest.fixture
+def client(mock_db: AsyncMock) -> Generator[TestClient]:
+    """Genera un cliente de prueba con la dependencia de base de datos anulada y limpia los overrides."""
+    app.dependency_overrides[get_db] = lambda: mock_db
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def test_faculty_response_schema() -> None:
     """Valida la creación y tipos de campos en FacultyResponse."""
     faculty = FacultyResponse(
         id_faculty=1,
@@ -32,7 +47,7 @@ def test_faculty_response_schema():
     assert faculty.faculty_alias == "FICA"
 
 
-def test_degree_response_schema():
+def test_degree_response_schema() -> None:
     """Valida la creación y tipos de campos en DegreeResponse."""
     degree = DegreeResponse(
         id_degree=10,
@@ -48,7 +63,7 @@ def test_degree_response_schema():
     assert degree.faculty_alias == "FICA"
 
 
-def test_academic_service_dto_builders():
+def test_academic_service_dto_builders() -> None:
     """Valida los métodos privados constructores de DTO en AcademicService."""
     service = AcademicService(session=AsyncMock())
 
@@ -78,7 +93,7 @@ def test_academic_service_dto_builders():
 
 
 @pytest.mark.anyio
-async def test_academic_service_validate_faculty_exists_not_found():
+async def test_academic_service_validate_faculty_exists_not_found() -> None:
     """Valida que _validate_faculty_exists lance 404 cuando la facultad no existe."""
     mock_session = AsyncMock()
     service = AcademicService(session=mock_session)
@@ -96,9 +111,8 @@ async def test_academic_service_validate_faculty_exists_not_found():
         assert "9999 no existe" in exc_info.value.detail
 
 
-def test_list_faculties_endpoint():
-    """Valida el endpoint GET /api/academic/faculties."""
-    mock_db = AsyncMock()
+def test_list_faculties_endpoint(client: TestClient) -> None:
+    """Valida el endpoint GET /api/academic/faculties retornando la lista completa."""
     expected_faculties = [
         FacultyResponse(
             id_faculty=1,
@@ -117,23 +131,16 @@ def test_list_faculties_endpoint():
         new_callable=AsyncMock,
     ) as mock_list_faculties:
         mock_list_faculties.return_value = expected_faculties
-        app.dependency_overrides[get_db] = lambda: mock_db
-
-        try:
-            client = TestClient(app)
-            response = client.get("/api/academic/faculties")
-            assert response.status_code == 200
-            data = response.json()
-            assert len(data) == 2
-            assert data[0]["faculty_alias"] == "FCAM"
-            assert data[1]["faculty_name"] == "Facultad de Ingeniería y Ciencias"
-        finally:
-            app.dependency_overrides.clear()
+        response = client.get("/api/academic/faculties")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+        assert data[0]["faculty_alias"] == "FCAM"
+        assert data[1]["faculty_name"] == "Facultad de Ingeniería y Ciencias"
 
 
-def test_list_degrees_endpoint_all():
-    """Valida el endpoint GET /api/academic/degrees sin filtro."""
-    mock_db = AsyncMock()
+def test_list_degrees_endpoint_all(client: TestClient) -> None:
+    """Valida el endpoint GET /api/academic/degrees sin filtro de facultad."""
     expected_degrees = [
         DegreeResponse(
             id_degree=1,
@@ -156,24 +163,17 @@ def test_list_degrees_endpoint_all():
         new_callable=AsyncMock,
     ) as mock_list_degrees:
         mock_list_degrees.return_value = expected_degrees
-        app.dependency_overrides[get_db] = lambda: mock_db
-
-        try:
-            client = TestClient(app)
-            response = client.get("/api/academic/degrees")
-            assert response.status_code == 200
-            data = response.json()
-            assert len(data) == 2
-            assert data[0]["degree_name"] == "Agronomía"
-            assert data[1]["degree_name"] == "Ingeniería Civil Informática"
-            mock_list_degrees.assert_called_once_with(faculty_id=None)
-        finally:
-            app.dependency_overrides.clear()
+        response = client.get("/api/academic/degrees")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+        assert data[0]["degree_name"] == "Agronomía"
+        assert data[1]["degree_name"] == "Ingeniería Civil Informática"
+        mock_list_degrees.assert_called_once_with(faculty_id=None)
 
 
-def test_list_degrees_endpoint_filter_by_faculty():
+def test_list_degrees_endpoint_filter_by_faculty(client: TestClient) -> None:
     """Valida el endpoint GET /api/academic/degrees?faculty_id=2 con filtro exitoso."""
-    mock_db = AsyncMock()
     expected_degrees = [
         DegreeResponse(
             id_degree=2,
@@ -189,25 +189,17 @@ def test_list_degrees_endpoint_filter_by_faculty():
         new_callable=AsyncMock,
     ) as mock_list_degrees:
         mock_list_degrees.return_value = expected_degrees
-        app.dependency_overrides[get_db] = lambda: mock_db
-
-        try:
-            client = TestClient(app)
-            response = client.get("/api/academic/degrees?faculty_id=2")
-            assert response.status_code == 200
-            data = response.json()
-            assert len(data) == 1
-            assert data[0]["id_degree"] == 2
-            assert data[0]["faculty_alias"] == "FICA"
-            mock_list_degrees.assert_called_once_with(faculty_id=2)
-        finally:
-            app.dependency_overrides.clear()
+        response = client.get("/api/academic/degrees?faculty_id=2")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["id_degree"] == 2
+        assert data[0]["faculty_alias"] == "FICA"
+        mock_list_degrees.assert_called_once_with(faculty_id=2)
 
 
-def test_list_degrees_endpoint_faculty_not_found():
+def test_list_degrees_endpoint_faculty_not_found(client: TestClient) -> None:
     """Valida que GET /api/academic/degrees?faculty_id=999 retorne 404 cuando la facultad no existe."""
-    mock_db = AsyncMock()
-
     with patch(
         "app.modules.student_staff.services.academic_service.AcademicService.list_degrees",
         new_callable=AsyncMock,
@@ -216,15 +208,9 @@ def test_list_degrees_endpoint_faculty_not_found():
             status_code=404,
             detail="La facultad con id 999 no existe en el sistema.",
         )
-        app.dependency_overrides[get_db] = lambda: mock_db
-
-        try:
-            client = TestClient(app)
-            response = client.get("/api/academic/degrees?faculty_id=999")
-            assert response.status_code == 404
-            assert (
-                response.json()["detail"]
-                == "La facultad con id 999 no existe en el sistema."
-            )
-        finally:
-            app.dependency_overrides.clear()
+        response = client.get("/api/academic/degrees?faculty_id=999")
+        assert response.status_code == 404
+        assert (
+            response.json()["detail"]
+            == "La facultad con id 999 no existe en el sistema."
+        )
