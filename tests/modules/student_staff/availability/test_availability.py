@@ -103,6 +103,37 @@ def test_iter_day_intervals_rounds_seconds_up() -> None:
     assert intervals == [DayInterval(weekday=2, start_minutes=600, end_minutes=751)]
 
 
+def test_iter_day_intervals_across_dst_fallback() -> None:
+    """Cruzar el cambio a horario de invierno no genera bucles ni días duplicados."""
+    intervals = list(
+        iter_day_intervals(
+            datetime(2026, 4, 4, 0, 0),
+            datetime(2026, 4, 7, 0, 0),
+        )
+    )
+
+    assert intervals == [
+        DayInterval(weekday=6, start_minutes=0, end_minutes=1440),
+        DayInterval(weekday=7, start_minutes=0, end_minutes=1440),
+        DayInterval(weekday=1, start_minutes=0, end_minutes=1440),
+    ]
+
+
+def test_iter_day_intervals_across_dst_from_ambiguous_hour() -> None:
+    """Un inicio dentro de la hora repetida avanza hasta el día siguiente."""
+    intervals = list(
+        iter_day_intervals(
+            datetime(2026, 4, 4, 23, 30),
+            datetime(2026, 4, 5, 23, 30),
+        )
+    )
+
+    assert intervals == [
+        DayInterval(weekday=6, start_minutes=1410, end_minutes=1440),
+        DayInterval(weekday=7, start_minutes=0, end_minutes=1410),
+    ]
+
+
 def test_find_overlapping_blocks_detects_partial_overlaps() -> None:
     """Solo se devuelven los bloques que se traslapan con algún tramo."""
     intervals = [DayInterval(weekday=2, start_minutes=600, end_minutes=720)]

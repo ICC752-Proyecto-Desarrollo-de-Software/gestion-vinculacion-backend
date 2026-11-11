@@ -17,10 +17,6 @@ from app.modules.student_staff.repositories.schedule_repository import (
 )
 from app.modules.student_staff.schemas.schedule_schema import ClassBlockCreate
 
-GET_USER = (
-    "app.modules.student_staff.repositories.schedule_repository."
-    "auth_repository.get_user_by_email"
-)
 GET_SCHEDULE = (
     "app.modules.student_staff.repositories.schedule_repository."
     "get_schedule_by_staff_and_period"
@@ -55,15 +51,13 @@ def _block_create(weekday: int = 1) -> ClassBlockCreate:
 
 @pytest.mark.anyio
 async def test_get_student_staff_by_email_without_user() -> None:
-    """Si el correo no existe, no se consulta el perfil de laborante."""
-    session = AsyncMock()
+    """Si el correo no existe, la consulta no devuelve perfil."""
+    session = _session([])
 
-    with patch(GET_USER, new_callable=AsyncMock) as mock_get_user:
-        mock_get_user.return_value = None
-        result = await get_student_staff_by_email(session, "nadie@ufromail.cl")
+    result = await get_student_staff_by_email(session, "nadie@ufromail.cl")
 
     assert result is None
-    session.execute.assert_not_called()
+    session.execute.assert_awaited_once()
 
 
 @pytest.mark.anyio
@@ -72,9 +66,7 @@ async def test_get_student_staff_by_email_returns_profile() -> None:
     staff = SimpleNamespace(id_staff=1)
     session = _session([staff])
 
-    with patch(GET_USER, new_callable=AsyncMock) as mock_get_user:
-        mock_get_user.return_value = SimpleNamespace(id_user=10)
-        result = await get_student_staff_by_email(session, "ana@ufromail.cl")
+    result = await get_student_staff_by_email(session, "ana@ufromail.cl")
 
     assert result is staff
     session.execute.assert_awaited_once()
