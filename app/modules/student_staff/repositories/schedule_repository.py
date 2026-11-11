@@ -9,7 +9,11 @@ from sqlalchemy.orm import selectinload
 from app.auth.repositories import auth_repository
 from app.modules.student_staff.models.academic_schedule_model import AcademicSchedule
 from app.modules.student_staff.models.class_block_model import ClassBlock
-from app.modules.student_staff.models.student_staff_model import StudentStaff
+from app.modules.student_staff.models.degree_model import Degree
+from app.modules.student_staff.models.student_staff_model import (
+    StaffStatus,
+    StudentStaff,
+)
 from app.modules.student_staff.schemas.schedule_schema import ClassBlockCreate
 
 
@@ -41,6 +45,30 @@ async def get_schedule_by_staff_and_period(
     )
     result = await session.execute(stmt)
     return result.scalars().first()
+
+
+async def get_schedules_by_staff_ids_and_period(
+    session: AsyncSession,
+    staff_ids: Sequence[int],
+    year: int,
+    semester: int,
+) -> dict[int, AcademicSchedule]:
+    """Obtiene en una sola consulta los horarios de varios laborantes para un periodo."""
+    if not staff_ids:
+        return {}
+
+    stmt = (
+        select(AcademicSchedule)
+        .options(selectinload(AcademicSchedule.class_blocks))
+        .where(
+            AcademicSchedule.schedule_id_staff.in_(staff_ids),
+            AcademicSchedule.schedule_year == year,
+            AcademicSchedule.schedule_semester == semester,
+        )
+    )
+    result = await session.execute(stmt)
+    schedules = result.scalars().all()
+    return {schedule.schedule_id_staff: schedule for schedule in schedules}
 
 
 async def save_or_replace_schedule(
@@ -85,14 +113,7 @@ async def save_or_replace_schedule(
     ]
     session.add_all(new_blocks)
 
-    await session.commit()
-
-    # CRUCIAL: Invalidar la memoria caché de SQLAlchemy para forzar la recarga de class_blocks
-    session.expire(schedule)
-
-    res = await get_schedule_by_staff_and_period(session, staff_id, year, semester)
-    assert res is not None
-    return res
+    return schedule
 
 
 async def update_schedule_comments_only(
@@ -108,9 +129,7 @@ async def update_schedule_comments_only(
         return None
 
     schedule.schedule_comments = comments
-    await session.commit()
-    session.expire(schedule)
-    return await get_schedule_by_staff_and_period(session, staff_id, year, semester)
+    return schedule
 
 
 async def get_staff_members_by_filters(
@@ -119,14 +138,26 @@ async def get_staff_members_by_filters(
     degree_ids: list[int] | None = None,
     faculty_ids: list[int] | None = None,
 ) -> tuple[Sequence[StudentStaff], list[int]]:
-    """Obtiene perfiles de laborantes según filtros y lista IDs no encontrados."""
-    stmt = select(StudentStaff).options(selectinload(StudentStaff.user))
+    """Obtiene laborantes aprobados según filtros y lista IDs no encontrados.
+
+    Solo se consideran perfiles con estado `aprobado`; los IDs solicitados que no
+    cumplan esa condición se informan como faltantes.
+    """
+    stmt = (
+        select(StudentStaff)
+        .options(selectinload(StudentStaff.user))
+        .where(StudentStaff.staff_status == StaffStatus.APPROVED)
+    )
     filters = []
 
     if staff_ids:
         filters.append(StudentStaff.id_staff.in_(staff_ids))
     if degree_ids:
         filters.append(StudentStaff.staff_id_degree.in_(degree_ids))
+    if faculty_ids:
+        stmt = stmt.join(StudentStaff.degree).where(
+            Degree.degree_id_faculty.in_(faculty_ids)
+        )
 
     if filters:
         stmt = stmt.where(*filters)
