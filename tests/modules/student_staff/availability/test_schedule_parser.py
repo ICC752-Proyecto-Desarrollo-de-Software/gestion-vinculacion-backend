@@ -140,3 +140,40 @@ def test_parse_rejects_corrupt_xlsx() -> None:
         _service().parse_excel_schedule(b"PK\x03\x04datos invalidos")
 
     assert exc.value.status_code == 400
+
+
+def test_parse_ufro_intranet_grid_html_latin1_with_accents() -> None:
+    """Grilla semanal HTML en latin-1 conserva bloques de Miércoles y Sábado."""
+    html = """
+    <table>
+      <tr>
+        <th>Periodo</th>
+        <th>Lunes</th>
+        <th>Martes</th>
+        <th>Miércoles</th>
+        <th>Jueves</th>
+        <th>Viernes</th>
+        <th>Sábado</th>
+      </tr>
+      <tr>
+        <td>3º<br>10:50<br>11:50</td>
+        <td>ICC755-1<br>DIS. PROY. ING.<br>LAB. COMP. 102</td>
+        <td></td>
+        <td>ICC752-1<br>PROY. DES SOFTW<br>LAB. COMP. 102</td>
+        <td></td>
+        <td></td>
+        <td>EXT101-1<br>TALLER SABADO<br>AULA 1</td>
+      </tr>
+    </table>
+    """.encode("latin-1")
+
+    blocks = _service().parse_excel_schedule(html)
+
+    assert len(blocks) == 3
+    assert {b.block_weekday for b in blocks} == {1, 3, 6}
+
+    wednesday = next(b for b in blocks if b.block_weekday == 3)
+    assert wednesday.block_subject_code == "ICC752-1"
+    assert wednesday.block_subject_name == "PROY. DES SOFTW"
+    assert wednesday.block_start_time == time(10, 50)
+    assert wednesday.block_end_time == time(11, 50)
