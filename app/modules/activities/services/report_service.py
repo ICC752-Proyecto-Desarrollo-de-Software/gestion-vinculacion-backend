@@ -1,32 +1,38 @@
-"""Servicio de negocio para la consolidación, previsualización y exportación de reportes de pago."""
+"""Servicio de negocio para la consolidación, previsualización, exportación de reportes y KPIs."""
 
-import calendar
 import io
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.modules.activities.models.activity_model import Activity
 from app.modules.activities.repositories import report_repository
 from app.modules.activities.schemas.report_schema import (
+    LaboranteKpiItem,
+    LaboranteKpiResponse,
     PaymentReportExportType,
     PaymentReportPreviewResponse,
     StaffActivityReportItem,
     StaffPaymentSummaryItem,
 )
+from app.modules.student_staff.models.student_staff_model import StaffStatus
+from app.modules.student_staff.repositories import student_staff_repository
 from app.shared.document_generation.excel_service import (
     TEMPLATES_DIR,
     ExcelGenerator,
     format_short_date,
 )
-
-SANTIAGO_TZ = ZoneInfo("America/Santiago")
+from app.shared.time_utils import (
+    SANTIAGO_TZ,
+    compute_month_bounds,
+    get_previous_month,
+)
 
 
 class ReportService:
-    """Orquesta la consolidación mensual de asistencias y honorarios de laborantes."""
+    """Orquesta la consolidación mensual de asistencias, honorarios y KPIs de laborantes."""
 
     def __init__(self, db: AsyncSession) -> None:
         """Inicializa el servicio con la sesión activa de base de datos.
@@ -69,10 +75,7 @@ class ReportService:
         Returns:
             tuple[datetime, datetime]: Inicio (00:00:00) y fin (23:59:59.999999) del mes.
         """
-        _, last_day = calendar.monthrange(year, month)
-        start_dt = datetime(year, month, 1, 0, 0, 0, tzinfo=SANTIAGO_TZ)
-        end_dt = datetime(year, month, last_day, 23, 59, 59, 999999, tzinfo=SANTIAGO_TZ)
-        return start_dt, end_dt
+        return compute_month_bounds(month, year)
 
     @staticmethod
     def _compute_activity_hours(activity: Activity) -> float:
@@ -88,6 +91,79 @@ class ReportService:
             activity.activity_end_datetime - activity.activity_start_datetime
         ).total_seconds()
         return round(max(seconds, 0.0) / 3600.0, 2)
+
+    async def get_my_kpis(
+        self,
+        firebase_user: FirebaseUserSchema | str,
+        month: int | None = None,
+        year: int | None = None,
+    ) -> LaboranteKpiResponse:
+        """Calcula los indicadores clave de desempeño (KPIs) personales del laborante autenticado.
+
+        Compara las métricas del periodo mensual solicitado contra el mes cronológico inmediatamente anterior.
+
+        Args:
+            firebase_user (FirebaseUserSchema | str): Usuario autenticado o correo institucional.
+            month (int | None): Mes a consultar (1-12). Si es None, usa el mes actual en Santiago.
+            year (int | None): Año a consultar (2020-2100). Si es None, usa el año actual en Santiago.
+
+        Returns:
+            LaboranteKpiResponse: KPIs del periodo actual y del periodo previo.
+
+        Raises:
+            HTTPException: 400 si el periodo es inválido; 403 si el usuario no tiene perfil de laborante aprobado.
+        """
+        now_santiago = datetime.now(SANTIAGO_TZ)
+        resolved_month = now_santiago.month if month is None else month
+        resolved_year = now_santiago.year if year is None else year
+
+        self._validate_period(resolved_month, resolved_year)
+
+        email = (
+            firebase_user.email
+            if isinstance(firebase_user, FirebaseUserSchema)
+            else firebase_user
+        )
+
+        staff = await student_staff_repository.get_staff_by_email(self.session, email)
+        if not staff or staff.staff_status != StaffStatus.APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Acceso denegado: El usuario no cuenta con un perfil de laborante aprobado.",
+            )
+
+        current_start, current_end = compute_month_bounds(resolved_month, resolved_year)
+        prev_month, prev_year = get_previous_month(resolved_month, resolved_year)
+        prev_start, prev_end = compute_month_bounds(prev_month, prev_year)
+
+        current_activities = (
+            await report_repository.get_staff_attended_activities_in_range(
+                self.session, staff.id_staff, current_start, current_end
+            )
+        )
+        previous_activities = (
+            await report_repository.get_staff_attended_activities_in_range(
+                self.session, staff.id_staff, prev_start, prev_end
+            )
+        )
+
+        def _aggregate(activities: list[Activity]) -> LaboranteKpiItem:
+            total_hours = round(
+                sum(self._compute_activity_hours(act) for act in activities), 2
+            )
+            total_payment = sum(act.activity_payment or 0 for act in activities)
+            return LaboranteKpiItem(
+                activities_attended=len(activities),
+                total_hours=total_hours,
+                total_payment_clp=total_payment,
+            )
+
+        return LaboranteKpiResponse(
+            month=resolved_month,
+            year=resolved_year,
+            current=_aggregate(current_activities),
+            previous=_aggregate(previous_activities),
+        )
 
     async def get_payment_report(
         self, month: int, year: int
@@ -273,5 +349,5 @@ class ReportService:
         return buffer, filename
 
 
-# Alias para retrocompatibilidad
+# Alias para compatibilidad con código existente
 PaymentReportService = ReportService
