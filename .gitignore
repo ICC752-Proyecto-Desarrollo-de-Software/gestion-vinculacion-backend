@@ -211,3 +211,6 @@ pip-selfcheck.json
 
 # Superpowers (documentos de diseño locales)
 .superpowers/
+
+# Carpetas operativas del agente
+plans/
