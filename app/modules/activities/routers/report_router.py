@@ -1,13 +1,14 @@
-"""Router de endpoints REST para la reportería y exportación de pagos de actividades."""
+"""Router de endpoints REST para reportería, exportación de pagos y KPIs de actividades."""
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.guards.auth_guard import coordinator_guard
+from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
 from app.modules.activities.schemas.report_schema import (
+    LaboranteKpiResponse,
     PaymentReportExportType,
     PaymentReportPreviewResponse,
 )
@@ -27,6 +28,33 @@ router = APIRouter(
 async def reports_status() -> dict[str, str]:
     """Comprueba que el router de reportes está operativo."""
     return {"status": "ok", "message": "El módulo reports está operativo."}
+
+
+@router.get(
+    "/my-kpis",
+    response_model=LaboranteKpiResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Consultar KPIs personales del laborante autenticado (Solo Laborante)",
+)
+async def get_my_kpis(
+    month: int | None = Query(
+        default=None,
+        ge=1,
+        le=12,
+        description="Mes del periodo a consultar (1-12). Por defecto, mes actual en Santiago.",
+    ),
+    year: int | None = Query(
+        default=None,
+        ge=2020,
+        le=2100,
+        description="Año del periodo a consultar (2020-2100). Por defecto, año actual en Santiago.",
+    ),
+    db: AsyncSession = Depends(get_db),
+    user: FirebaseUserSchema = Depends(student_staff_guard),
+) -> LaboranteKpiResponse:
+    """Retorna las métricas de actividades, horas y remuneración del laborante para el mes indicado y el previo."""
+    service = ReportService(db)
+    return await service.get_my_kpis(firebase_user=user, month=month, year=year)
 
 
 @router.get(
