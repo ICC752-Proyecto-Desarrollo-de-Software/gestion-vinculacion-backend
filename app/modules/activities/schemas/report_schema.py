@@ -68,3 +68,45 @@ class PaymentReportPreviewResponse(BaseModel):
         default_factory=list,
         description="Detalle por laborante",
     )
+
+
+class LaboranteKpiItem(BaseModel):
+    """Métricas agregadas de actividades, horas y remuneración de un laborante en un periodo."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    activities_attended: int = Field(
+        ge=0,
+        description="Número de actividades con asistencia confirmada",
+    )
+    total_hours: float = Field(
+        ge=0.0,
+        description="Total de horas trabajadas redondeadas a dos decimales",
+    )
+    total_payment_clp: int = Field(
+        ge=0,
+        description="Monto total liquidado en pesos chilenos",
+    )
+
+
+# Alias para compatibilidad semántica con especificaciones previas
+PeriodKpiItem = LaboranteKpiItem
+
+
+class LaboranteKpiResponse(BaseModel):
+    """Respuesta comparativa de KPIs personales del laborante para periodo actual y previo."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    month: int = Field(description="Mes consultado (1-12)")
+    year: int = Field(description="Año consultado")
+    current: LaboranteKpiItem = Field(
+        description="Métricas correspondientes al periodo mensual consultado"
+    )
+    previous: LaboranteKpiItem = Field(
+        description="Métricas correspondientes al mes cronológico anterior"
+    )
+
+
+# Alias para compatibilidad semántica con especificaciones previas
+StaffKpiResponse = LaboranteKpiResponse
