@@ -1,4 +1,4 @@
-"""Pruebas unitarias para la lógica de negocio de PaymentReportService en activities."""
+"""Pruebas unitarias para la lógica de negocio de ReportService en activities."""
 
 import zipfile
 from datetime import date, datetime
@@ -15,11 +15,11 @@ from app.modules.activities.models.activity_model import (
     ActivityStatus,
     ActivityType,
 )
-from app.modules.activities.schemas.payment_report_schema import (
+from app.modules.activities.schemas.report_schema import (
     PaymentReportExportType,
 )
-from app.modules.activities.services.payment_report_service import (
-    PaymentReportService,
+from app.modules.activities.services.report_service import (
+    ReportService,
 )
 from app.modules.application_call.models.activity_staff_model import (
     ActivityStaff,
@@ -95,7 +95,7 @@ def _create_mock_participation(
 def test_validate_period_errors() -> None:
     """Valida que meses o años fuera de rango lancen HTTP 400 Bad Request."""
     db = AsyncMock()
-    service = PaymentReportService(db)
+    service = ReportService(db)
 
     with pytest.raises(HTTPException) as exc_month_low:
         service._validate_period(month=0, year=2026)
@@ -114,7 +114,7 @@ def test_validate_period_errors() -> None:
 async def test_get_payment_report_aggregation() -> None:
     """Verifica el cálculo de horas, tarifas y consolidación por laborante."""
     db = AsyncMock()
-    service = PaymentReportService(db)
+    service = ReportService(db)
 
     p1 = _create_mock_participation(
         activity_id="act-1",
@@ -151,7 +151,7 @@ async def test_get_payment_report_aggregation() -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p1, p2, p3]),
     ):
         report = await service.get_payment_report(month=9, year=2026)
@@ -182,7 +182,7 @@ async def test_get_payment_report_aggregation() -> None:
 async def test_export_payment_report_excel_daily() -> None:
     """Verifica la exportación en modalidad DAILY sobre plantilla_pagos.xlsx con fechas nativas."""
     db = AsyncMock()
-    service = PaymentReportService(db)
+    service = ReportService(db)
 
     p = _create_mock_participation(
         activity_id="act-1",
@@ -197,7 +197,7 @@ async def test_export_payment_report_excel_daily() -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         buffer, filename = await service.export_payment_report_excel(
@@ -233,7 +233,7 @@ async def test_export_payment_report_excel_daily() -> None:
 async def test_export_payment_report_excel_sbl() -> None:
     """Verifica la exportación en modalidad SBL sobre plantilla_sbl.xlsx con parámetros no definidos en blanco."""
     db = AsyncMock()
-    service = PaymentReportService(db)
+    service = ReportService(db)
 
     p = _create_mock_participation(
         activity_id="act-1",
@@ -248,7 +248,7 @@ async def test_export_payment_report_excel_sbl() -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         buffer, filename = await service.export_payment_report_excel(

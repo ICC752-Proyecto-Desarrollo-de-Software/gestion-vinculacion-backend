@@ -7,11 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.guards.auth_guard import coordinator_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
-from app.modules.activities.schemas.payment_report_schema import (
+from app.modules.activities.schemas.report_schema import (
     PaymentReportExportType,
     PaymentReportPreviewResponse,
 )
-from app.modules.activities.services.payment_report_service import PaymentReportService
+from app.modules.activities.services.report_service import ReportService
 
 router = APIRouter(
     prefix="/reports",
@@ -42,7 +42,7 @@ async def preview_payment_report(
     _user: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> PaymentReportPreviewResponse:
     """Retorna la consolidación mensual de horas y remuneraciones calculadas por laborante."""
-    service = PaymentReportService(db)
+    service = ReportService(db)
     return await service.get_payment_report(month=month, year=year)
 
 
@@ -62,7 +62,7 @@ async def export_payment_report(
     _user: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> StreamingResponse:
     """Genera en memoria y transmite en streaming la planilla Excel de liquidación."""
-    service = PaymentReportService(db)
+    service = ReportService(db)
     buffer, filename = await service.export_payment_report_excel(
         month=month, year=year, export_type=export_type
     )

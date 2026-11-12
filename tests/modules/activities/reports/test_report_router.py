@@ -158,7 +158,7 @@ def test_preview_payment_report_endpoint(client: TestClient) -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         res = client.get("/api/reports/payments?month=9&year=2026")
@@ -188,7 +188,7 @@ def test_export_payment_report_daily_endpoint(client: TestClient) -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         res = client.get(
@@ -227,7 +227,7 @@ def test_export_payment_report_sbl_endpoint(client: TestClient) -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         res = client.get(

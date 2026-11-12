@@ -9,8 +9,8 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.activities.models.activity_model import Activity
-from app.modules.activities.repositories import payment_report_repository
-from app.modules.activities.schemas.payment_report_schema import (
+from app.modules.activities.repositories import report_repository
+from app.modules.activities.schemas.report_schema import (
     PaymentReportExportType,
     PaymentReportPreviewResponse,
     StaffActivityReportItem,
@@ -25,7 +25,7 @@ from app.shared.document_generation.excel_service import (
 SANTIAGO_TZ = ZoneInfo("America/Santiago")
 
 
-class PaymentReportService:
+class ReportService:
     """Orquesta la consolidación mensual de asistencias y honorarios de laborantes."""
 
     def __init__(self, db: AsyncSession) -> None:
@@ -104,7 +104,7 @@ class PaymentReportService:
         self._validate_period(month, year)
         start_dt, end_dt = self._compute_period_bounds(month, year)
 
-        participations = await payment_report_repository.get_monthly_attended_staff(
+        participations = await report_repository.get_monthly_attended_staff(
             self.session, start_dt, end_dt
         )
 
@@ -271,3 +271,7 @@ class PaymentReportService:
             )
 
         return buffer, filename
+
+
+# Alias para retrocompatibilidad
+PaymentReportService = ReportService
