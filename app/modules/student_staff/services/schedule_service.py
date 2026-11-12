@@ -1,5 +1,6 @@
 import io
 import re
+import unicodedata
 import zipfile
 from datetime import time
 from html.parser import HTMLParser
@@ -32,6 +33,13 @@ WEEKDAY_MAP: ClassVar[dict[str, int]] = {
 }
 
 TIME_PATTERN = re.compile(r"(\d{1,2})[:.](\d{2})")
+
+
+def _normalize_text(text: str) -> str:
+    """Elimina tildes/diacríticos y convierte a mayúsculas para comparación segura."""
+    normalized = unicodedata.normalize("NFKD", text)
+    without_accents = "".join(c for c in normalized if not unicodedata.combining(c))
+    return without_accents.strip().upper()
 
 
 class UFROHTMLTableParser(HTMLParser):
@@ -107,12 +115,11 @@ class ScheduleService:
             except zipfile.BadZipFile, OSError, KeyError, ValueError:
                 pass
 
-        # 2. Probar si es HTML de Intranet UFRO (.xls que en realidad es HTML)
-        content_str = ""
+        # 2. Probar si es HTML de Intranet UFRO (.xls que en realidad es HTML ISO-8859-1 / UTF-8)
         try:
-            content_str = file_bytes.decode("utf-8", errors="ignore")
-        except UnicodeDecodeError, ValueError:
-            pass
+            content_str = file_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            content_str = file_bytes.decode("latin-1")
 
         if "<table" in content_str.lower() or "<tr" in content_str.lower():
             parser = UFROHTMLTableParser()
@@ -153,12 +160,12 @@ class ScheduleService:
 
         for idx, row in enumerate(rows):
             row_str = [
-                str(cell).upper().strip() if cell is not None else "" for cell in row
+                _normalize_text(str(cell)) if cell is not None else "" for cell in row
             ]
             matched_days = {}
             for col_idx, cell_val in enumerate(row_str):
                 for day_name, day_num in WEEKDAY_MAP.items():
-                    if day_name in cell_val:
+                    if _normalize_text(day_name) in cell_val:
                         matched_days[col_idx] = day_num
                         break
             if len(matched_days) >= 3:

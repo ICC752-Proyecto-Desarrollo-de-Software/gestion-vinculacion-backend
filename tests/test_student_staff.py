@@ -364,3 +364,51 @@ async def test_staff_service_get_all_staff():
         assert result[0].degree is not None
         assert result[0].degree.degree_name == "Ingeniería Informática"
         assert result[0].degree.faculty_alias == "FICA"
+
+
+def test_parse_ufro_latin1_html_schedule_preserves_wednesday_and_saturday():
+    """Test de regresión: verifica que archivos .xls HTML en latin-1 no pierdan días con tilde."""
+    from datetime import time
+
+    from app.modules.student_staff.services.schedule_service import ScheduleService
+
+    html_schedule = """
+    <html>
+      <body>
+        <table>
+          <tr>
+            <th>Periodo</th>
+            <th>Lunes</th>
+            <th>Martes</th>
+            <th>Miércoles</th>
+            <th>Jueves</th>
+            <th>Viernes</th>
+            <th>Sábado</th>
+          </tr>
+          <tr>
+            <td>3º<br>10:50<br>11:50</td>
+            <td>ICC755-1<br>DIS. PROY. ING.<br>LAB. COMP. 102</td>
+            <td></td>
+            <td>ICC752-1<br>PROY. DES SOFTW<br>LAB. COMP. 102</td>
+            <td></td>
+            <td></td>
+            <td>EXT101-1<br>TALLER SABADO<br>AULA 1</td>
+          </tr>
+        </table>
+      </body>
+    </html>
+    """.encode("latin-1")
+
+    service = ScheduleService(AsyncMock())
+    blocks = service.parse_excel_schedule(html_schedule)
+
+    assert len(blocks) == 3
+
+    weekdays = {b.block_weekday for b in blocks}
+    assert weekdays == {1, 3, 6}
+
+    wednesday_block = next(b for b in blocks if b.block_weekday == 3)
+    assert wednesday_block.block_subject_code == "ICC752-1"
+    assert wednesday_block.block_subject_name == "PROY. DES SOFTW"
+    assert wednesday_block.block_start_time == time(10, 50)
+    assert wednesday_block.block_end_time == time(11, 50)
