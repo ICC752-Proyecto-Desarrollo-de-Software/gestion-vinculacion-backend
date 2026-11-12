@@ -1,4 +1,4 @@
-"""Pruebas unitarias para la lógica de negocio de PaymentReportService en activities."""
+"""Pruebas unitarias para la lógica de negocio de ReportService en activities."""
 
 import zipfile
 from datetime import date, datetime
@@ -10,16 +10,19 @@ import pytest
 from fastapi import HTTPException, status
 
 from app.auth.models.user_model import User
+from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.modules.activities.models.activity_model import (
     Activity,
     ActivityStatus,
     ActivityType,
 )
-from app.modules.activities.schemas.payment_report_schema import (
+from app.modules.activities.schemas.report_schema import (
+    LaboranteKpiResponse,
     PaymentReportExportType,
 )
-from app.modules.activities.services.payment_report_service import (
+from app.modules.activities.services.report_service import (
     PaymentReportService,
+    ReportService,
 )
 from app.modules.application_call.models.activity_staff_model import (
     ActivityStaff,
@@ -151,7 +154,7 @@ async def test_get_payment_report_aggregation() -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p1, p2, p3]),
     ):
         report = await service.get_payment_report(month=9, year=2026)
@@ -197,7 +200,7 @@ async def test_export_payment_report_excel_daily() -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         buffer, filename = await service.export_payment_report_excel(
@@ -248,7 +251,7 @@ async def test_export_payment_report_excel_sbl() -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         buffer, filename = await service.export_payment_report_excel(
@@ -274,3 +277,202 @@ async def test_export_payment_report_excel_sbl() -> None:
         assert ws.cell(row=2, column=3).value in ("", None)
         assert ws.cell(row=2, column=4).value == 45000
         assert ws.cell(row=2, column=5).value == 9  # Mes de pago
+
+
+@pytest.mark.anyio
+async def test_get_my_kpis_success_with_comparison() -> None:
+    """Verifica el cálculo de KPIs para un laborante con actividades en periodo actual y previo."""
+    db = AsyncMock()
+    service = ReportService(db)
+
+    mock_staff = StudentStaff(
+        id_staff=5,
+        staff_id_user=10,
+        staff_rut="12345678-9",
+        staff_birth_date=date(2000, 1, 1),
+        staff_enrollment_number="2021005",
+        staff_status=StaffStatus.APPROVED,
+        staff_id_degree=1,
+    )
+
+    # Actividades periodo actual (ej. Octubre 2026: 2 actividades, 4.5 hrs, $50000)
+    act_curr_1 = Activity(
+        id_activity="act-c1",
+        activity_start_datetime=datetime(2026, 10, 5, 10, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 10, 5, 12, 30, tzinfo=SANTIAGO_TZ),
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.FINISHED,
+        activity_payment=30000,
+        activity_id_coordinator=1,
+    )
+    act_curr_2 = Activity(
+        id_activity="act-c2",
+        activity_start_datetime=datetime(2026, 10, 15, 14, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 10, 15, 16, 0, tzinfo=SANTIAGO_TZ),
+        activity_type=ActivityType.FAIR,
+        activity_status=ActivityStatus.FINISHED,
+        activity_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    # Actividades periodo previo (Septiembre 2026: 1 actividad, 3.0 hrs, $30000)
+    act_prev_1 = Activity(
+        id_activity="act-p1",
+        activity_start_datetime=datetime(2026, 9, 20, 9, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 9, 20, 12, 0, tzinfo=SANTIAGO_TZ),
+        activity_type=ActivityType.PANEL,
+        activity_status=ActivityStatus.FINISHED,
+        activity_payment=30000,
+        activity_id_coordinator=1,
+    )
+
+    with (
+        patch(
+            "app.modules.student_staff.repositories.student_staff_repository.get_staff_by_email",
+            new=AsyncMock(return_value=mock_staff),
+        ),
+        patch(
+            "app.modules.activities.repositories.report_repository.get_staff_attended_activities_in_range",
+            side_effect=[[act_curr_1, act_curr_2], [act_prev_1]],
+        ),
+    ):
+        fb_user = FirebaseUserSchema(
+            uid="uid123", email="laborante@ufro.cl", name="Laborante Test"
+        )
+        res = await service.get_my_kpis(fb_user, month=10, year=2026)
+
+        assert isinstance(res, LaboranteKpiResponse)
+        assert res.month == 10
+        assert res.year == 2026
+
+        # Periodo actual
+        assert res.current.activities_attended == 2
+        assert res.current.total_hours == 4.5
+        assert res.current.total_payment_clp == 50000
+
+        # Periodo previo
+        assert res.previous.activities_attended == 1
+        assert res.previous.total_hours == 3.0
+        assert res.previous.total_payment_clp == 30000
+
+
+@pytest.mark.anyio
+async def test_get_my_kpis_january_transition() -> None:
+    """Verifica que para enero se consulten correctamente los KPIs de diciembre del año anterior."""
+    db = AsyncMock()
+    service = ReportService(db)
+
+    mock_staff = StudentStaff(
+        id_staff=5,
+        staff_id_user=10,
+        staff_rut="12345678-9",
+        staff_birth_date=date(2000, 1, 1),
+        staff_enrollment_number="2021005",
+        staff_status=StaffStatus.APPROVED,
+        staff_id_degree=1,
+    )
+
+    mock_get_activities = AsyncMock(return_value=[])
+
+    with (
+        patch(
+            "app.modules.student_staff.repositories.student_staff_repository.get_staff_by_email",
+            new=AsyncMock(return_value=mock_staff),
+        ),
+        patch(
+            "app.modules.activities.repositories.report_repository.get_staff_attended_activities_in_range",
+            new=mock_get_activities,
+        ),
+    ):
+        fb_user = FirebaseUserSchema(
+            uid="uid123", email="laborante@ufro.cl", name="Laborante Test"
+        )
+        res = await service.get_my_kpis(fb_user, month=1, year=2026)
+
+        assert res.month == 1
+        assert res.year == 2026
+
+        # Comprobar llamadas al repositorio: primera para ene 2026, segunda para dic 2025
+        assert mock_get_activities.await_count == 2
+        calls = mock_get_activities.await_args_list
+
+        # Primera llamada: mes 1 año 2026
+        call_current_start = calls[0].args[2]
+        assert call_current_start.month == 1
+        assert call_current_start.year == 2026
+
+        # Segunda llamada: mes 12 año 2025
+        call_prev_start = calls[1].args[2]
+        assert call_prev_start.month == 12
+        assert call_prev_start.year == 2025
+
+
+@pytest.mark.anyio
+async def test_get_my_kpis_zero_activities() -> None:
+    """Verifica que un laborante sin actividades retorne ceros en todas las métricas."""
+    db = AsyncMock()
+    service = ReportService(db)
+
+    mock_staff = StudentStaff(
+        id_staff=8,
+        staff_id_user=12,
+        staff_rut="11223344-5",
+        staff_birth_date=date(2001, 5, 5),
+        staff_enrollment_number="2021008",
+        staff_status=StaffStatus.APPROVED,
+        staff_id_degree=1,
+    )
+
+    with (
+        patch(
+            "app.modules.student_staff.repositories.student_staff_repository.get_staff_by_email",
+            new=AsyncMock(return_value=mock_staff),
+        ),
+        patch(
+            "app.modules.activities.repositories.report_repository.get_staff_attended_activities_in_range",
+            new=AsyncMock(return_value=[]),
+        ),
+    ):
+        res = await service.get_my_kpis("laborante@ufro.cl", month=5, year=2026)
+
+        assert res.current.activities_attended == 0
+        assert res.current.total_hours == 0.0
+        assert res.current.total_payment_clp == 0
+
+        assert res.previous.activities_attended == 0
+        assert res.previous.total_hours == 0.0
+        assert res.previous.total_payment_clp == 0
+
+
+@pytest.mark.anyio
+async def test_get_my_kpis_non_existent_or_unapproved_staff() -> None:
+    """Verifica que usuarios sin perfil de laborante o no aprobados sean rechazados con HTTP 403."""
+    db = AsyncMock()
+    service = ReportService(db)
+
+    # Caso 1: Laborante no existe en tabla student_staff
+    with patch(
+        "app.modules.student_staff.repositories.student_staff_repository.get_staff_by_email",
+        new=AsyncMock(return_value=None),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await service.get_my_kpis("inexistente@ufro.cl", month=5, year=2026)
+        assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
+
+    # Caso 2: Laborante existe pero con estado pendiente
+    pending_staff = StudentStaff(
+        id_staff=9,
+        staff_id_user=13,
+        staff_rut="99887766-5",
+        staff_birth_date=date(2001, 1, 1),
+        staff_enrollment_number="2021009",
+        staff_status=StaffStatus.PENDING,
+        staff_id_degree=1,
+    )
+    with patch(
+        "app.modules.student_staff.repositories.student_staff_repository.get_staff_by_email",
+        new=AsyncMock(return_value=pending_staff),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await service.get_my_kpis("pendiente@ufro.cl", month=5, year=2026)
+        assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN

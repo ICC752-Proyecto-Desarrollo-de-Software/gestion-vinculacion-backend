@@ -12,7 +12,7 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from app.auth.guards.auth_guard import coordinator_guard
+from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
 from app.auth.models.user_model import User
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
@@ -41,6 +41,16 @@ def coordinator_user() -> FirebaseUserSchema:
         uid="coord-test-123",
         email="coordinador@ufrontera.cl",
         role="coordinador",
+    )
+
+
+@pytest.fixture
+def student_staff_user() -> FirebaseUserSchema:
+    """Genera usuario simulado con rol de laborante."""
+    return FirebaseUserSchema(
+        uid="staff-test-456",
+        email="laborante@ufromail.cl",
+        role="laborante",
     )
 
 
@@ -158,7 +168,7 @@ def test_preview_payment_report_endpoint(client: TestClient) -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         res = client.get("/api/reports/payments?month=9&year=2026")
@@ -188,7 +198,7 @@ def test_export_payment_report_daily_endpoint(client: TestClient) -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         res = client.get(
@@ -227,7 +237,7 @@ def test_export_payment_report_sbl_endpoint(client: TestClient) -> None:
     )
 
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[p]),
     ):
         res = client.get(
@@ -256,3 +266,148 @@ def test_payment_report_endpoint_validation_error(client: TestClient) -> None:
     res = client.get("/api/reports/payments?month=15&year=2026")
     assert res.status_code == status.HTTP_400_BAD_REQUEST
     assert "Mes inválido" in res.json()["detail"]
+
+
+def test_my_kpis_endpoint_success(
+    student_staff_user: FirebaseUserSchema, mock_db: AsyncMock
+) -> None:
+    """Verifica respuesta exitosa 200 en GET /api/reports/my-kpis con parámetros."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_staff_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    test_client = TestClient(app)
+
+    expected_payload = {
+        "month": 10,
+        "year": 2026,
+        "current": {
+            "activities_attended": 3,
+            "total_hours": 6.5,
+            "total_payment_clp": 65000,
+        },
+        "previous": {
+            "activities_attended": 1,
+            "total_hours": 2.0,
+            "total_payment_clp": 20000,
+        },
+    }
+
+    with patch(
+        "app.modules.activities.services.report_service.ReportService.get_my_kpis",
+        new=AsyncMock(return_value=expected_payload),
+    ):
+        res = test_client.get("/api/reports/my-kpis?month=10&year=2026")
+        assert res.status_code == status.HTTP_200_OK
+        data = res.json()
+        assert data["month"] == 10
+        assert data["year"] == 2026
+        assert data["current"]["activities_attended"] == 3
+        assert data["current"]["total_hours"] == 6.5
+        assert data["current"]["total_payment_clp"] == 65000
+        assert data["previous"]["activities_attended"] == 1
+
+    app.dependency_overrides.clear()
+
+
+def test_my_kpis_endpoint_default_santiago_period(
+    student_staff_user: FirebaseUserSchema, mock_db: AsyncMock
+) -> None:
+    """Verifica invocación sin parámetros tomando por defecto fecha actual de Santiago."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_staff_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    test_client = TestClient(app)
+
+    now = datetime.now(SANTIAGO_TZ)
+    expected_payload = {
+        "month": now.month,
+        "year": now.year,
+        "current": {
+            "activities_attended": 0,
+            "total_hours": 0.0,
+            "total_payment_clp": 0,
+        },
+        "previous": {
+            "activities_attended": 0,
+            "total_hours": 0.0,
+            "total_payment_clp": 0,
+        },
+    }
+
+    with patch(
+        "app.modules.activities.services.report_service.ReportService.get_my_kpis",
+        new=AsyncMock(return_value=expected_payload),
+    ) as mock_get_kpis:
+        res = test_client.get("/api/reports/my-kpis")
+        assert res.status_code == status.HTTP_200_OK
+        data = res.json()
+        assert data["month"] == now.month
+        assert data["year"] == now.year
+        mock_get_kpis.assert_awaited_once()
+
+    app.dependency_overrides.clear()
+
+
+def test_my_kpis_endpoint_query_validation_error(
+    student_staff_user: FirebaseUserSchema, mock_db: AsyncMock
+) -> None:
+    """Verifica rechazo HTTP 422 de FastAPI cuando los query params no cumplen restricciones."""
+    app.dependency_overrides[student_staff_guard] = lambda: student_staff_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    test_client = TestClient(app)
+
+    # Mes menor a 1
+    res_low_month = test_client.get("/api/reports/my-kpis?month=0&year=2026")
+    assert res_low_month.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    # Mes mayor a 12
+    res_high_month = test_client.get("/api/reports/my-kpis?month=13&year=2026")
+    assert res_high_month.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    # Año menor a 2020
+    res_low_year = test_client.get("/api/reports/my-kpis?month=5&year=2019")
+    assert res_low_year.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    app.dependency_overrides.clear()
+
+
+def test_my_kpis_endpoint_forbidden_for_non_laborante() -> None:
+    """Verifica que un usuario sin rol de laborante reciba HTTP 403 Forbidden."""
+    from fastapi import HTTPException
+
+    async def _mock_guard_fail() -> None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: requiere rol de laborante.",
+        )
+
+    app.dependency_overrides[student_staff_guard] = _mock_guard_fail
+    test_client = TestClient(app)
+
+    res = test_client.get("/api/reports/my-kpis")
+    assert res.status_code == status.HTTP_403_FORBIDDEN
+    assert "requiere rol de laborante" in res.json()["detail"]
+
+    app.dependency_overrides.clear()
+
+
+def test_my_kpis_endpoint_forbidden_for_unapproved_staff(
+    student_staff_user: FirebaseUserSchema, mock_db: AsyncMock
+) -> None:
+    """Verifica que un laborante no aprobado reciba HTTP 403 desde el servicio."""
+    from fastapi import HTTPException
+
+    app.dependency_overrides[student_staff_guard] = lambda: student_staff_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    test_client = TestClient(app)
+
+    with patch(
+        "app.modules.activities.services.report_service.ReportService.get_my_kpis",
+        side_effect=HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acceso denegado: El usuario no cuenta con un perfil de laborante aprobado.",
+        ),
+    ):
+        res = test_client.get("/api/reports/my-kpis?month=10&year=2026")
+        assert res.status_code == status.HTTP_403_FORBIDDEN
+        assert "no cuenta con un perfil de laborante aprobado" in res.json()["detail"]
+
+    app.dependency_overrides.clear()

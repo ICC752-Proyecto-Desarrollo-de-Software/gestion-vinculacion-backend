@@ -381,7 +381,7 @@ def test_full_lifecycle_workflow_integration(
     # Paso 4: Liquidación y reportería de pagos
     # =========================================================================
     with patch(
-        "app.modules.activities.repositories.payment_report_repository.get_monthly_attended_staff",
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
         new=AsyncMock(return_value=[participation]),
     ):
         # 4.1 Consulta de previsualización consolidada de pagos
