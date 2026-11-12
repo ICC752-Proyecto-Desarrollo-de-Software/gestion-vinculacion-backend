@@ -141,6 +141,7 @@ def test_parse_rejects_corrupt_xlsx() -> None:
 
     assert exc.value.status_code == 400
 
+
 def test_parse_ufro_intranet_grid_html_latin1_with_accents() -> None:
     """Grilla semanal HTML en latin-1 conserva bloques de Miércoles y Sábado."""
     html = """
