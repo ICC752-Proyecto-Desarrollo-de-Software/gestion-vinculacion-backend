@@ -20,10 +20,19 @@ from app.modules.application_call.schemas.application_call_schema import (
     CallApplicationResponse,
     ConfirmSelectionRequest,
     DirectAssignmentRequest,
+    MyActivityResponse,
     StaffForAssignmentResponse,
 )
 from app.modules.application_call.services.application_call_service import (
     ApplicationCallService,
+)
+from app.shared.calendar.services.calendar_service import (
+    CalendarService,
+    get_calendar_service,
+)
+from app.shared.notifications.services.notification_service import (
+    NotificationService,
+    get_notification_service,
 )
 
 router = APIRouter(
@@ -52,13 +61,15 @@ async def create_application_call(
     data: ApplicationCallCreate,
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> ApplicationCallResponse:
     """Abre una convocatoria asociada a una actividad.
 
     `degree_ids` define las carreras habilitadas; si viene vacío o nulo, la
     convocatoria aplica a todas las carreras.
     """
-    service = ApplicationCallService(db)
+    service = ApplicationCallService(db, calendar_service, notification_service)
     return await service.create_call(data)
 
 
@@ -93,6 +104,21 @@ async def list_available_calls(
 
 
 @router.get(
+    "/my-activities",
+    response_model=list[MyActivityResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Listar actividades asignadas al laborante (Solo Laborante)",
+)
+async def list_my_activities(
+    db: AsyncSession = Depends(get_db),
+    student: FirebaseUserSchema = Depends(student_staff_guard),
+) -> list[MyActivityResponse]:
+    """Retorna las actividades en las que el laborante autenticado está asignado."""
+    service = ApplicationCallService(db)
+    return await service.list_my_activities(student)
+
+
+@router.get(
     "/staff",
     response_model=list[StaffForAssignmentResponse],
     status_code=status.HTTP_200_OK,
@@ -124,9 +150,11 @@ async def assign_staff_directly(
     data: DirectAssignmentRequest = ...,
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
 ):
     """Asigna un laborante directamente a la actividad sin pasar por convocatoria."""
-    service = ApplicationCallService(db)
+    service = ApplicationCallService(db, calendar_service, notification_service)
     return await service.assign_staff_directly(activity_id, data)
 
 
@@ -195,6 +223,8 @@ async def confirm_selection(
     data: ConfirmSelectionRequest,
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> ApplicationCallResponse:
     """Confirma la selección en una sola transacción y cierra la convocatoria.
 
@@ -202,7 +232,7 @@ async def confirm_selection(
     el resto de las aceptadas a 'en_espera'. Una selección vacía es válida
     y cierra la convocatoria sin seleccionados..
     """
-    service = ApplicationCallService(db)
+    service = ApplicationCallService(db, calendar_service, notification_service)
     return await service.confirm_selection(call_id, data)
 
 
@@ -218,11 +248,13 @@ async def update_application_status(
     data: ApplicationStatusUpdate,
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> CallApplicationResponse:
     """Cambia una postulación según the diagrama de transiciones de estados.
 
     'aceptada' ↔ 'rechazada' solo with the convocatoria abierta; 'aceptada' →
     'seleccionada' o 'en_espera'; 'en_espera' → 'seleccionada'.
     """
-    service = ApplicationCallService(db)
+    service = ApplicationCallService(db, calendar_service, notification_service)
     return await service.update_application_status(call_id, application_id, data)

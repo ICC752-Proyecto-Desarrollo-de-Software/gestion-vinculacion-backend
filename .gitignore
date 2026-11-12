@@ -208,3 +208,6 @@ pip-selfcheck.json
 # Firebase & Google Cloud private keys
 *firebase-adminsdk*.json
 *credentials*.json
+
+# Superpowers (documentos de diseño locales)
+.superpowers/

@@ -191,6 +191,34 @@ class AvailableCallResponse(BaseModel):
     )
 
 
+class MyActivityResponse(BaseModel):
+    """Actividad en la que el laborante autenticado está asignado."""
+
+    activity_id: str = Field(
+        ...,
+        description="Identificador de la actividad asignada (id de Google Calendar).",
+    )
+    assigned_at: datetime = Field(
+        ...,
+        description="Fecha y hora en que se asignó al laborante a la actividad.",
+    )
+    attended: bool | None = Field(
+        ...,
+        description=(
+            "Asistencia del laborante {None: sin registrar; True: asistió; "
+            "False: no asistió o se dio de baja}."
+        ),
+    )
+    call_status: CallStatus | None = Field(
+        default=None,
+        description=(
+            "Estado de la convocatoria asociada a la actividad. None si la "
+            "asignación fue directa y la actividad no tiene convocatoria."
+        ),
+        examples=["abierta"],
+    )
+
+
 class StaffForAssignmentResponse(BaseModel):
     """Laborante aprobado disponible para asignación directa a una actividad."""
 

@@ -1,0 +1,16 @@
+{{ activity.title }}
+{% if activity.description %}
+{{ activity.description }}
+{% endif %}
+
+Lugar: {{ activity.location }}
+Tipo: {{ activity.activity_type }}
+Inicio: {{ activity.start_datetime | datetime_es }}
+Fin: {{ activity.end_datetime | datetime_es }}
+{% if activity.payment is not none %}
+Pago: {{ activity.payment | clp }}
+{% endif %}
+{% if activity.coordinator_name or activity.coordinator_email %}
+Coordinador: {{ activity.coordinator_name or "" }}{% if activity.coordinator_email %} ({{ activity.coordinator_email }}){% endif %}
+
+{% endif %}

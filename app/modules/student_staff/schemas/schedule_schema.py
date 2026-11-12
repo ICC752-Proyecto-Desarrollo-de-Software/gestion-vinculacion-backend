@@ -1,8 +1,11 @@
 """Esquemas Pydantic para el módulo de disponibilidad horaria de laborantes."""
 
 from datetime import datetime, time
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.shared.time_utils import ensure_santiago
 
 
 class ClassBlockBase(BaseModel):
@@ -21,6 +24,15 @@ class ClassBlockBase(BaseModel):
     )
     block_start_time: time = Field(..., description="Hora de inicio")
     block_end_time: time = Field(..., description="Hora de término")
+
+    @model_validator(mode="after")
+    def validate_time_range(self) -> Self:
+        """Valida que la hora de término sea posterior a la de inicio."""
+        if self.block_end_time <= self.block_start_time:
+            raise ValueError(
+                "La hora de término del bloque debe ser posterior a la de inicio."
+            )
+        return self
 
 
 class ClassBlockCreate(ClassBlockBase):
@@ -82,11 +94,30 @@ class AvailabilityCheckRequest(BaseModel):
         None, description="Filtro opcional por IDs de facultad"
     )
     year: int | None = Field(
-        None, description="Año académico opcional (por defecto año de start_datetime)"
+        None,
+        ge=2000,
+        le=2100,
+        description="Año académico opcional (por defecto año de start_datetime)",
     )
     semester: int | None = Field(
-        None, description="Semestre académico opcional (por defecto según fecha)"
+        None,
+        ge=1,
+        le=2,
+        description="Semestre académico opcional (por defecto según fecha)",
     )
+
+    @model_validator(mode="after")
+    def validate_datetime_range(self) -> Self:
+        """Valida el rango y normaliza las fechas a la zona horaria de Santiago."""
+        start = ensure_santiago(self.start_datetime)
+        end = ensure_santiago(self.end_datetime)
+        if end <= start:
+            raise ValueError(
+                "La fecha y hora de término debe ser posterior a la de inicio."
+            )
+        self.start_datetime = start
+        self.end_datetime = end
+        return self
 
 
 class OverlappingBlockInfo(BaseModel):
@@ -107,6 +138,10 @@ class StaffAvailabilityResult(BaseModel):
     id_staff: int
     staff_name: str | None = None
     staff_email: str | None = None
+    has_schedule: bool = Field(
+        True,
+        description="False si el laborante no tiene un horario registrado para el periodo",
+    )
     is_busy: bool = Field(
         ..., description="True si presenta al menos un traslape en el rango solicitado"
     )

@@ -1,0 +1,14 @@
+{% extends "base.html.j2" %}
+{% block title %}Nueva convocatoria{% endblock %}
+{% block content %}
+<p style="margin:0 0 8px 0;">Se abrió una nueva convocatoria para laborantes.</p>
+{% include "_activity_details.html.j2" %}
+<p style="margin:0 0 8px 0;"><strong>Carreras convocadas:</strong>
+{% if payload.degree_names %}
+{{ payload.degree_names | join(", ") }}
+{% else %}
+Todas las carreras
+{% endif %}
+</p>
+<p style="margin:0;">Revisa y responde la invitación aquí: <a href="{{ invitations_url }}" style="color:#1d4ed8;">{{ invitations_url }}</a></p>
+{% endblock %}
