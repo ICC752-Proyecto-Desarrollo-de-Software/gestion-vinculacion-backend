@@ -227,7 +227,7 @@ def _build_activity_info(response: ActivityResponse) -> ActivityInfo:
         activity_type=response.activity_type.value,
         start_datetime=response.start_datetime,
         end_datetime=response.end_datetime,
-        payment=response.activity_hourly_payment,
+        hourly_payment=response.activity_hourly_payment,
         coordinator_name=response.coordinator_name,
         coordinator_email=response.coordinator_email,
     )
