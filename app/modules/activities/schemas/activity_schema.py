@@ -43,10 +43,10 @@ class ActivityBase(BaseModel):
         ...,
         description="Tipo de actividad {charla, feria, taller_vocacional, conversatorio, pasantia, otros}.",
     )
-    activity_payment: int | None = Field(
+    activity_hourly_payment: int | None = Field(
         default=None,
         ge=0,
-        description="Monto en CLP a pagar al laborante por trabajar en la actividad.",
+        description="Valor en CLP por hora de trabajo del laborante en la actividad.",
         examples=[25000],
     )
     attendees: list[EmailStr] = Field(
@@ -99,10 +99,10 @@ class ActivityUpdate(BaseModel):
         default=None,
         description="Nuevo tipo de actividad.",
     )
-    activity_payment: int | None = Field(
+    activity_hourly_payment: int | None = Field(
         default=None,
         ge=0,
-        description="Nuevo monto a pagar en CLP.",
+        description="Nuevo valor en CLP por hora de trabajo.",
     )
     attendees: list[EmailStr] | None = Field(
         default=None,
@@ -161,9 +161,9 @@ class ActivityResponse(BaseModel):
         ...,
         description="Estado actual de la actividad.",
     )
-    activity_payment: int | None = Field(
+    activity_hourly_payment: int | None = Field(
         default=None,
-        description="Monto en CLP asignado al laborante.",
+        description="Valor en CLP por hora de trabajo asignado al laborante.",
     )
     id_coordinator: int = Field(
         ...,

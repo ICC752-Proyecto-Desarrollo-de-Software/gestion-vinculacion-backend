@@ -318,7 +318,7 @@ convocatoria        abierta  → cerrada         (deja de mostrarse a los labora
         <ul>
           <li>El coordinador marca a cada participante en <code>activity_staff</code>: <code>act_staff_attended</code> pasa de <span class="chip c-null">NULL</span> a <span class="chip c-sel">true</span> o <span class="chip c-rech">false</span>, y se guarda la hora en <code>act_staff_attendance_at</code>.</li>
           <li>Si un seleccionado se baja o no llega, el coordinador simplemente marca <code>act_staff_attended = false</code>. No hay un estado especial para las bajas, porque las convocatorias no tienen cupo: el coordinador decide cuánta gente lleva.</li>
-          <li>El informe de pago (RF-19) suma <code>activities.activity_payment</code> de las filas con <code>act_staff_attended = true</code>.</li>
+          <li>El informe de pago (RF-19) suma <code>activities.activity_hourly_payment</code> de las filas con <code>act_staff_attended = true</code>.</li>
         </ul>
         <p class="note">El coordinador también puede agregar laborantes directamente a <code>activity_staff</code>, sin convocatoria. Esa fila no tiene una respuesta asociada en <code>call_applications</code>.</p>
       </div>

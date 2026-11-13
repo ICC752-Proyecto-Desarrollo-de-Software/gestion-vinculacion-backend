@@ -143,7 +143,7 @@ class ApplicationCallService:
             activity_type=activity.activity_type.value,
             start_datetime=activity.activity_start_datetime,
             end_datetime=activity.activity_end_datetime,
-            payment=activity.activity_payment,
+            payment=activity.activity_hourly_payment,
             coordinator_name=coordinator_name,
             coordinator_email=coordinator_email,
         )

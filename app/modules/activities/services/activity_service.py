@@ -127,8 +127,8 @@ def _apply_updates_to_orm(activity: Activity, data: ActivityUpdate) -> None:
         activity.activity_end_datetime = data.end_datetime
     if data.activity_type is not None:
         activity.activity_type = data.activity_type
-    if data.activity_payment is not None:
-        activity.activity_payment = data.activity_payment
+    if data.activity_hourly_payment is not None:
+        activity.activity_hourly_payment = data.activity_hourly_payment
 
 
 def _compute_effective_status(
@@ -202,7 +202,7 @@ def _build_activity_response(
         end_datetime=activity.activity_end_datetime,
         activity_type=activity.activity_type,
         activity_status=effective_status,
-        activity_payment=activity.activity_payment,
+        activity_hourly_payment=activity.activity_hourly_payment,
         id_coordinator=activity.activity_id_coordinator,
         coordinator_name=coordinator_name,
         coordinator_email=coordinator_email,
@@ -227,7 +227,7 @@ def _build_activity_info(response: ActivityResponse) -> ActivityInfo:
         activity_type=response.activity_type.value,
         start_datetime=response.start_datetime,
         end_datetime=response.end_datetime,
-        payment=response.activity_payment,
+        payment=response.activity_hourly_payment,
         coordinator_name=response.coordinator_name,
         coordinator_email=response.coordinator_email,
     )
@@ -315,7 +315,7 @@ class ActivityService:
             activity_end_datetime=data.end_datetime,
             activity_type=data.activity_type,
             activity_status=ActivityStatus.SCHEDULED,
-            activity_payment=data.activity_payment,
+            activity_hourly_payment=data.activity_hourly_payment,
             activity_id_coordinator=coordinator_id,
         )
 

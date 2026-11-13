@@ -66,7 +66,7 @@ def activity() -> Activity:
         activity_end_datetime=start + timedelta(hours=2),
         activity_type=ActivityType.FAIR,
         activity_status=ActivityStatus.SCHEDULED,
-        activity_payment=5000,
+        activity_hourly_payment=5000,
         activity_id_coordinator=1,
     )
 

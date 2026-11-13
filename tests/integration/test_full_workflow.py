@@ -168,7 +168,7 @@ def _build_test_entities(
         activity_end_datetime=end_time,
         activity_type=ActivityType.TALK,
         activity_status=ActivityStatus.FINISHED,
-        activity_payment=hourly_payment,
+        activity_hourly_payment=hourly_payment,
         activity_id_coordinator=1,
     )
 

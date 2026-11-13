@@ -56,7 +56,7 @@ def _make_activity(
         activity_end_datetime=end,
         activity_type=ActivityType.FAIR,
         activity_status=activity_status,
-        activity_payment=20000,
+        activity_hourly_payment=20000,
         activity_id_coordinator=1,
     )
 

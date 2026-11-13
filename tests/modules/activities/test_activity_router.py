@@ -83,7 +83,7 @@ def test_activities_router_get_by_id(
             activity_end_datetime=datetime(2026, 11, 10, 14, 0, tzinfo=UTC),
             activity_type=ActivityType.FAIR,
             activity_status=ActivityStatus.SCHEDULED,
-            activity_payment=20000,
+            activity_hourly_payment=20000,
             activity_id_coordinator=1,
         )
 
@@ -94,4 +94,4 @@ def test_activities_router_get_by_id(
     assert body["id_activity"] == "act-test-123"
     assert body["title"] == "Feria Científica"
     assert body["activity_type"] == "feria"
-    assert body["activity_payment"] == 20000
+    assert body["activity_hourly_payment"] == 20000

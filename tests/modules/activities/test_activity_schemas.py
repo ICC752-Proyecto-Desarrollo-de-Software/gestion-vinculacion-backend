@@ -26,7 +26,7 @@ def sample_activity_create_payload() -> ActivityCreate:
         start_datetime=now + timedelta(days=2),
         end_datetime=now + timedelta(days=2, hours=3),
         activity_type=ActivityType.VOCATIONAL_WORKSHOP,
-        activity_payment=30000,
+        activity_hourly_payment=30000,
         attendees=["laborante@ufromail.cl"],
     )
 
@@ -41,7 +41,7 @@ def test_activity_schema_validation_success(
     assert (
         sample_activity_create_payload.activity_type == ActivityType.VOCATIONAL_WORKSHOP
     )
-    assert sample_activity_create_payload.activity_payment == 30000
+    assert sample_activity_create_payload.activity_hourly_payment == 30000
     assert (
         sample_activity_create_payload.end_datetime
         > sample_activity_create_payload.start_datetime
@@ -64,8 +64,8 @@ def test_activity_update_schema_validation() -> None:
     """Valida la actualización parcial de atributos de una actividad."""
     update = ActivityUpdate(
         title="Título Actualizado",
-        activity_payment=45000,
+        activity_hourly_payment=45000,
     )
     assert update.title == "Título Actualizado"
-    assert update.activity_payment == 45000
+    assert update.activity_hourly_payment == 45000
     assert update.location is None

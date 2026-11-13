@@ -78,7 +78,7 @@ def _create_mock_participation(
         activity_end_datetime=end_dt,
         activity_type=ActivityType.TALK,
         activity_status=ActivityStatus.FINISHED,
-        activity_payment=payment,
+        activity_hourly_payment=payment,
         activity_id_coordinator=1,
     )
 
@@ -302,7 +302,7 @@ async def test_get_my_kpis_success_with_comparison() -> None:
         activity_end_datetime=datetime(2026, 10, 5, 12, 30, tzinfo=SANTIAGO_TZ),
         activity_type=ActivityType.TALK,
         activity_status=ActivityStatus.FINISHED,
-        activity_payment=30000,
+        activity_hourly_payment=30000,
         activity_id_coordinator=1,
     )
     act_curr_2 = Activity(
@@ -311,7 +311,7 @@ async def test_get_my_kpis_success_with_comparison() -> None:
         activity_end_datetime=datetime(2026, 10, 15, 16, 0, tzinfo=SANTIAGO_TZ),
         activity_type=ActivityType.FAIR,
         activity_status=ActivityStatus.FINISHED,
-        activity_payment=20000,
+        activity_hourly_payment=20000,
         activity_id_coordinator=1,
     )
 
@@ -322,7 +322,7 @@ async def test_get_my_kpis_success_with_comparison() -> None:
         activity_end_datetime=datetime(2026, 9, 20, 12, 0, tzinfo=SANTIAGO_TZ),
         activity_type=ActivityType.PANEL,
         activity_status=ActivityStatus.FINISHED,
-        activity_payment=30000,
+        activity_hourly_payment=30000,
         activity_id_coordinator=1,
     )
 

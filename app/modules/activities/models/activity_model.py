@@ -46,7 +46,7 @@ class Activity(Base):
         activity_end_datetime (datetime): Fecha y hora de término de la actividad (posterior a la de inicio).
         activity_type (ActivityType): Tipo de actividad {charla; feria; taller_vocacional; conversatorio; pasantia; otros}.
         activity_status (ActivityStatus): Estado actual de la actividad {programada; finalizada; cancelada}.
-        activity_payment (int | None): Monto en CLP que se paga al laborante por trabajar en la actividad.
+        activity_hourly_payment (int | None): Valor en CLP que se paga al laborante por cada hora de trabajo en la actividad.
         activity_id_coordinator (int): Vínculo con el coordinador responsable de la actividad.
         coordinator (Coordinator): Coordinador responsable de la actividad.
     """
@@ -57,7 +57,9 @@ class Activity(Base):
             "activity_end_datetime > activity_start_datetime",
             name="activity_datetime_range_valid",
         ),
-        CheckConstraint("activity_payment >= 0", name="activity_payment_non_negative"),
+        CheckConstraint(
+            "activity_hourly_payment >= 0", name="activity_hourly_payment_non_negative"
+        ),
     )
 
     # Mismo valor que el id del evento en Google Calendar: enlaza ambos lados.
@@ -87,7 +89,7 @@ class Activity(Base):
         default=ActivityStatus.SCHEDULED,
         server_default=ActivityStatus.SCHEDULED.value,
     )
-    activity_payment: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    activity_hourly_payment: Mapped[int | None] = mapped_column(Integer, nullable=True)
     activity_id_coordinator: Mapped[int] = mapped_column(
         ForeignKey("coordinators.id_coordinator", ondelete="RESTRICT"),
         nullable=False,

@@ -151,7 +151,7 @@ class ReportService:
             total_hours = round(
                 sum(self._compute_activity_hours(act) for act in activities), 2
             )
-            total_payment = sum(act.activity_payment or 0 for act in activities)
+            total_payment = sum(act.activity_hourly_payment or 0 for act in activities)
             return LaboranteKpiItem(
                 activities_attended=len(activities),
                 total_hours=total_hours,
@@ -208,7 +208,7 @@ class ReportService:
                 }
 
             hours = self._compute_activity_hours(activity)
-            payment = activity.activity_payment or 0
+            payment = activity.activity_hourly_payment or 0
             formatted_date = format_short_date(activity.activity_start_datetime)
             native_date = activity.activity_start_datetime.astimezone(
                 SANTIAGO_TZ
