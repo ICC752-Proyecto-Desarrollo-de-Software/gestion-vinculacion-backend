@@ -46,7 +46,7 @@ def create_sample_activity(
         activity_end_datetime=end,
         activity_type=ActivityType.TALK,
         activity_status=status,
-        activity_payment=30000,
+        activity_hourly_payment=30000,
         activity_id_coordinator=1,
     )
 

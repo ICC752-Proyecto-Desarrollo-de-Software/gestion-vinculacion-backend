@@ -41,7 +41,7 @@ def sample_activity_create_payload() -> ActivityCreate:
         start_datetime=now + timedelta(days=2),
         end_datetime=now + timedelta(days=2, hours=3),
         activity_type=ActivityType.VOCATIONAL_WORKSHOP,
-        activity_payment=30000,
+        activity_hourly_payment=30000,
         attendees=["laborante@ufromail.cl"],
     )
 
@@ -89,7 +89,7 @@ async def test_activity_service_create_activity_success(
                 activity_end_datetime=sample_activity_create_payload.end_datetime,
                 activity_type=sample_activity_create_payload.activity_type,
                 activity_status=ActivityStatus.SCHEDULED,
-                activity_payment=30000,
+                activity_hourly_payment=30000,
                 activity_id_coordinator=1,
             ),
         ),
@@ -101,6 +101,6 @@ async def test_activity_service_create_activity_success(
 
     assert response.id_activity == "cal-evt-999"
     assert response.title == sample_activity_create_payload.title
-    assert response.activity_payment == 30000
+    assert response.activity_hourly_payment == 30000
     assert response.id_coordinator == 1
     mock_calendar_service.create_event.assert_called_once()

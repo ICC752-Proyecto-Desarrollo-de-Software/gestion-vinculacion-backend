@@ -117,7 +117,7 @@ def _create_mock_participation(
         activity_end_datetime=end_dt,
         activity_type=ActivityType.TALK,
         activity_status=ActivityStatus.FINISHED,
-        activity_payment=payment,
+        activity_hourly_payment=payment,
         activity_id_coordinator=1,
     )
 

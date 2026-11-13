@@ -167,7 +167,7 @@ async def _handle_new_external_event(
         activity_end_datetime=end_dt,
         activity_type=ActivityType.OTHER,
         activity_status=ActivityStatus.SCHEDULED,
-        activity_payment=None,
+        activity_hourly_payment=None,
         activity_id_coordinator=coord_id,
     )
     await activity_repo.create(new_activity)
