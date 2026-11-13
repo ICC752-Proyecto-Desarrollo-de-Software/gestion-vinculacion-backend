@@ -392,7 +392,7 @@ def test_full_lifecycle_workflow_integration(
         assert preview_data["year"] == 2026
         assert preview_data["total_staff"] == 1
         assert preview_data["total_hours"] == 3.0
-        assert preview_data["total_payment_clp"] == 30000
+        assert preview_data["total_payment_clp"] == 90000
         assert preview_data["items"][0]["enrollment_number"] == "2021001"
         assert "Martín" in preview_data["items"][0]["staff_name"]
         assert preview_data["items"][0]["activities"][0]["activity_id"] == activity_id

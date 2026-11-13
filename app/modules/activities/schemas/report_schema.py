@@ -25,6 +25,9 @@ class StaffActivityReportItem(BaseModel):
     activity_date_raw: date = Field(description="Fecha nativa de la actividad")
     activity_type: str = Field(description="Tipo de actividad")
     duration_hours: float = Field(description="Duración efectiva en horas")
+    hourly_payment_clp: int = Field(
+        description="Tarifa en CLP por hora de trabajo de la actividad"
+    )
     payment_clp: int = Field(
         description="Remuneración en CLP devengada por la actividad"
     )

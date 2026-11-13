@@ -40,7 +40,7 @@ def _create_mock_participation(
     activity_id: str,
     start_dt: datetime,
     end_dt: datetime,
-    payment: int,
+    hourly_payment: int,
     staff_id: int,
     enrollment_number: str,
     first_name: str,
@@ -78,7 +78,7 @@ def _create_mock_participation(
         activity_end_datetime=end_dt,
         activity_type=ActivityType.TALK,
         activity_status=ActivityStatus.FINISHED,
-        activity_hourly_payment=payment,
+        activity_hourly_payment=hourly_payment,
         activity_id_coordinator=1,
     )
 
@@ -123,7 +123,7 @@ async def test_get_payment_report_aggregation() -> None:
         activity_id="act-1",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 13, 30, tzinfo=SANTIAGO_TZ),
-        payment=35000,
+        hourly_payment=35000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -134,7 +134,7 @@ async def test_get_payment_report_aggregation() -> None:
         activity_id="act-2",
         start_dt=datetime(2026, 9, 25, 14, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 25, 16, 0, tzinfo=SANTIAGO_TZ),
-        payment=20000,
+        hourly_payment=20000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -145,7 +145,7 @@ async def test_get_payment_report_aggregation() -> None:
         activity_id="act-3",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 14, 0, tzinfo=SANTIAGO_TZ),
-        payment=40000,
+        hourly_payment=40000,
         staff_id=2,
         enrollment_number="2021002",
         first_name="Carlos",
@@ -163,22 +163,23 @@ async def test_get_payment_report_aggregation() -> None:
         assert report.year == 2026
         assert report.total_staff == 2
         assert report.total_hours == 9.5
-        assert report.total_payment_clp == 95000
+        assert report.total_payment_clp == 322500
 
-        # Laborante Ana Rojas (5.5 hrs, $55.000)
+        # Laborante Ana Rojas (5.5 hrs, $162.500)
         staff1 = next(s for s in report.items if s.enrollment_number == "2021001")
         assert staff1.staff_name == "Ana Rojas"
         assert staff1.total_activities == 2
         assert staff1.total_hours == 5.5
-        assert staff1.total_payment_clp == 55000
+        assert staff1.total_payment_clp == 162500
         assert staff1.activities[0].activity_date == "21-sept"
         assert staff1.activities[0].activity_date_raw == date(2026, 9, 21)
+        assert staff1.activities[0].hourly_payment_clp == 35000
         assert not hasattr(staff1, "staff_rut")
 
-        # Laborante Carlos Pérez (4.0 hrs, $40.000)
+        # Laborante Carlos Pérez (4.0 hrs, $160.000)
         staff2 = next(s for s in report.items if s.enrollment_number == "2021002")
         assert staff2.total_hours == 4.0
-        assert staff2.total_payment_clp == 40000
+        assert staff2.total_payment_clp == 160000
 
 
 @pytest.mark.anyio
@@ -191,7 +192,7 @@ async def test_export_payment_report_excel_daily() -> None:
         activity_id="act-1",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
-        payment=30000,
+        hourly_payment=30000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -228,8 +229,8 @@ async def test_export_payment_report_excel_daily() -> None:
         assert ws.cell(row=2, column=2).value == "Ana Rojas"
         assert ws.cell(row=2, column=3).value == "2021001"
         assert ws.cell(row=2, column=5).value == 2.0
-        assert ws.cell(row=2, column=6).value == 15000.0
-        assert ws.cell(row=2, column=7).value == 30000
+        assert ws.cell(row=2, column=6).value == 30000
+        assert ws.cell(row=2, column=7).value == 60000
 
 
 @pytest.mark.anyio
@@ -242,7 +243,7 @@ async def test_export_payment_report_excel_sbl() -> None:
         activity_id="act-1",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
-        payment=45000,
+        hourly_payment=45000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -275,7 +276,7 @@ async def test_export_payment_report_excel_sbl() -> None:
         # COMETIDO y C.C en blanco según directiva
         assert ws.cell(row=2, column=2).value in ("", None)
         assert ws.cell(row=2, column=3).value in ("", None)
-        assert ws.cell(row=2, column=4).value == 45000
+        assert ws.cell(row=2, column=4).value == 90000
         assert ws.cell(row=2, column=5).value == 9  # Mes de pago
 
 
@@ -295,7 +296,7 @@ async def test_get_my_kpis_success_with_comparison() -> None:
         staff_id_degree=1,
     )
 
-    # Actividades periodo actual (ej. Octubre 2026: 2 actividades, 4.5 hrs, $50000)
+    # Actividades periodo actual (ej. Octubre 2026: 2 actividades, 4.5 hrs, $115000)
     act_curr_1 = Activity(
         id_activity="act-c1",
         activity_start_datetime=datetime(2026, 10, 5, 10, 0, tzinfo=SANTIAGO_TZ),
@@ -315,7 +316,7 @@ async def test_get_my_kpis_success_with_comparison() -> None:
         activity_id_coordinator=1,
     )
 
-    # Actividades periodo previo (Septiembre 2026: 1 actividad, 3.0 hrs, $30000)
+    # Actividades periodo previo (Septiembre 2026: 1 actividad, 3.0 hrs, $90000)
     act_prev_1 = Activity(
         id_activity="act-p1",
         activity_start_datetime=datetime(2026, 9, 20, 9, 0, tzinfo=SANTIAGO_TZ),
@@ -348,12 +349,12 @@ async def test_get_my_kpis_success_with_comparison() -> None:
         # Periodo actual
         assert res.current.activities_attended == 2
         assert res.current.total_hours == 4.5
-        assert res.current.total_payment_clp == 50000
+        assert res.current.total_payment_clp == 115000
 
         # Periodo previo
         assert res.previous.activities_attended == 1
         assert res.previous.total_hours == 3.0
-        assert res.previous.total_payment_clp == 30000
+        assert res.previous.total_payment_clp == 90000
 
 
 @pytest.mark.anyio
@@ -476,3 +477,46 @@ async def test_get_my_kpis_non_existent_or_unapproved_staff() -> None:
         with pytest.raises(HTTPException) as exc_info:
             await service.get_my_kpis("pendiente@ufro.cl", month=5, year=2026)
         assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_compute_activity_payment() -> None:
+    """Valida la regla de cálculo de honorarios con horas exactas y redondeo half-up."""
+    # 1. 2 h * $30.000 = 60000
+    act1 = Activity(
+        activity_start_datetime=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
+        activity_hourly_payment=30000,
+    )
+    assert ReportService._compute_activity_payment(act1) == 60000
+
+    # 2. 1 h 20 min (80 min) * $30.000 = 40000 (horas exactas)
+    act2 = Activity(
+        activity_start_datetime=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 9, 21, 11, 20, tzinfo=SANTIAGO_TZ),
+        activity_hourly_payment=30000,
+    )
+    assert ReportService._compute_activity_payment(act2) == 40000
+
+    # 3. activity_hourly_payment=None -> 0
+    act3 = Activity(
+        activity_start_datetime=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
+        activity_hourly_payment=None,
+    )
+    assert ReportService._compute_activity_payment(act3) == 0
+
+    # 4. Redondeo half-up: 30 min * $30.001 = 15000.5 -> 15001
+    act4 = Activity(
+        activity_start_datetime=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 9, 21, 10, 30, tzinfo=SANTIAGO_TZ),
+        activity_hourly_payment=30001,
+    )
+    assert ReportService._compute_activity_payment(act4) == 15001
+
+    # 5. Duración menor o igual a cero -> 0
+    act5 = Activity(
+        activity_start_datetime=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
+        activity_end_datetime=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
+        activity_hourly_payment=30000,
+    )
+    assert ReportService._compute_activity_payment(act5) == 0
