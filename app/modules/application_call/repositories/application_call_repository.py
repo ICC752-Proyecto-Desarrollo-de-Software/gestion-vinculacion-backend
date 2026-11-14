@@ -5,6 +5,8 @@ No contiene lógica de negocio ni dependencias de capas superiores.
 El commit/rollback lo controla el servicio.
 """
 
+from datetime import datetime
+
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -12,6 +14,10 @@ from sqlalchemy.orm import selectinload
 from app.auth.models.coordinator_model import Coordinator
 from app.auth.models.user_model import User
 from app.modules.activities.models.activity_model import Activity, ActivityStatus
+from app.modules.application_call.models.activity_invitation_model import (
+    ActivityInvitation,
+    InvitationStatus,
+)
 from app.modules.application_call.models.activity_staff_model import ActivityStaff
 from app.modules.application_call.models.application_call_degree_model import (
     ApplicationCallDegree,
@@ -657,3 +663,221 @@ async def list_activity_staff_by_staff(
     )
     result = await session.execute(stmt)
     return [(participation, call_status) for participation, call_status in result.all()]
+
+
+async def get_invitation_by_id(
+    session: AsyncSession, invitation_id: int
+) -> ActivityInvitation | None:
+    """Obtiene una invitación por su ID con actividad y laborante cargados.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        invitation_id (int): Identificador de la invitación.
+
+    Returns:
+        ActivityInvitation | None: Invitación encontrada o None si no existe.
+    """
+    stmt = (
+        select(ActivityInvitation)
+        .options(
+            selectinload(ActivityInvitation.activity),
+            selectinload(ActivityInvitation.student_staff).selectinload(
+                StudentStaff.user
+            ),
+            selectinload(ActivityInvitation.student_staff).selectinload(
+                StudentStaff.degree
+            ),
+        )
+        .where(ActivityInvitation.id_invitation == invitation_id)
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def get_invitation_by_activity_and_staff(
+    session: AsyncSession, activity_id: str, staff_id: int
+) -> ActivityInvitation | None:
+    """Obtiene la invitación de un laborante para una actividad.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+        staff_id (int): Identificador del laborante.
+
+    Returns:
+        ActivityInvitation | None: Invitación encontrada o None si no existe.
+    """
+    stmt = select(ActivityInvitation).where(
+        ActivityInvitation.invitation_id_activity == activity_id,
+        ActivityInvitation.invitation_id_staff == staff_id,
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def list_invitations_by_staff(
+    session: AsyncSession, staff_id: int
+) -> list[ActivityInvitation]:
+    """Lista las invitaciones de un laborante con su actividad asociada.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        staff_id (int): Identificador del laborante.
+
+    Returns:
+        list[ActivityInvitation]: Invitaciones ordenadas por envío descendente.
+    """
+    stmt = (
+        select(ActivityInvitation)
+        .options(
+            selectinload(ActivityInvitation.activity),
+            selectinload(ActivityInvitation.student_staff).selectinload(
+                StudentStaff.user
+            ),
+            selectinload(ActivityInvitation.student_staff).selectinload(
+                StudentStaff.degree
+            ),
+        )
+        .where(ActivityInvitation.invitation_id_staff == staff_id)
+        .order_by(ActivityInvitation.invitation_sent_at.desc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def list_invitations_by_activity(
+    session: AsyncSession, activity_id: str
+) -> list[ActivityInvitation]:
+    """Lista las invitaciones de una actividad con sus laborantes cargados.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+
+    Returns:
+        list[ActivityInvitation]: Invitaciones ordenadas por envío descendente.
+    """
+    stmt = (
+        select(ActivityInvitation)
+        .options(
+            selectinload(ActivityInvitation.activity),
+            selectinload(ActivityInvitation.student_staff).selectinload(
+                StudentStaff.user
+            ),
+            selectinload(ActivityInvitation.student_staff).selectinload(
+                StudentStaff.degree
+            ),
+        )
+        .where(ActivityInvitation.invitation_id_activity == activity_id)
+        .order_by(ActivityInvitation.invitation_sent_at.desc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def create_invitation(
+    session: AsyncSession, activity_id: str, staff_id: int
+) -> ActivityInvitation:
+    """Registra una invitación directa pendiente.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+        staff_id (int): Identificador del laborante invitado.
+
+    Returns:
+        ActivityInvitation: Invitación creada sin confirmar en BD.
+    """
+    invitation = ActivityInvitation(
+        invitation_id_activity=activity_id,
+        invitation_id_staff=staff_id,
+    )
+    session.add(invitation)
+    await session.flush()
+    return invitation
+
+
+async def update_invitation_response(
+    session: AsyncSession,
+    invitation: ActivityInvitation,
+    new_status: InvitationStatus,
+    responded_at: datetime,
+) -> ActivityInvitation:
+    """Actualiza el estado y la fecha de respuesta de una invitación.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        invitation (ActivityInvitation): Invitación a actualizar.
+        new_status (InvitationStatus): Nuevo estado de la invitación.
+        responded_at (datetime): Fecha y hora de la respuesta.
+
+    Returns:
+        ActivityInvitation: Invitación actualizada sin confirmar en BD.
+    """
+    invitation.invitation_status = new_status
+    invitation.invitation_responded_at = responded_at
+    await session.flush()
+    return invitation
+
+
+async def reset_invitation_for_resend(
+    session: AsyncSession, invitation: ActivityInvitation, sent_at: datetime
+) -> ActivityInvitation:
+    """Reinicia una invitación para reenviarla al laborante.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        invitation (ActivityInvitation): Invitación a reiniciar.
+        sent_at (datetime): Nueva fecha y hora de envío.
+
+    Returns:
+        ActivityInvitation: Invitación reiniciada sin confirmar en BD.
+    """
+    invitation.invitation_status = InvitationStatus.PENDING
+    invitation.invitation_responded_at = None
+    invitation.invitation_sent_at = sent_at
+    await session.flush()
+    return invitation
+
+
+async def get_activity_staff_by_activity_and_staff(
+    session: AsyncSession, activity_id: str, staff_id: int
+) -> ActivityStaff | None:
+    """Obtiene la participación de un laborante en una actividad.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+        staff_id (int): Identificador del laborante.
+
+    Returns:
+        ActivityStaff | None: Participación encontrada o None si no existe.
+    """
+    stmt = select(ActivityStaff).where(
+        ActivityStaff.act_staff_id_activity == activity_id,
+        ActivityStaff.act_staff_id_staff == staff_id,
+    )
+    result = await session.execute(stmt)
+    return result.scalars().first()
+
+
+async def reactivate_activity_staff(
+    session: AsyncSession,
+    participation: ActivityStaff,
+    assigned_at: datetime,
+) -> ActivityStaff:
+    """Reactiva una participación previamente marcada como no asistida.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        participation (ActivityStaff): Participación a reactivar.
+        assigned_at (datetime): Nueva fecha y hora de asignación.
+
+    Returns:
+        ActivityStaff: Participación reactivada sin confirmar en BD.
+    """
+    participation.act_staff_attended = None
+    participation.act_staff_attendance_at = None
+    participation.act_staff_assigned_at = assigned_at
+    await session.flush()
+    return participation

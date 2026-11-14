@@ -324,6 +324,35 @@ class ApplicationCallService:
             )
         return staff
 
+    async def _ensure_activity_staff_participation(
+        self, activity_id: str, staff_id: int
+    ) -> bool:
+        """Asegura la participación de un laborante en una actividad.
+
+        Si ya existe una participación activa no la duplica. Si existe con
+        `attended=False`, la reactiva con `attended=None`.
+
+        Returns:
+            bool: True si creó o reactivó la participación; False si ya estaba
+                activa o sin asistencia registrada.
+        """
+        participation = (
+            await application_call_repository.get_activity_staff_by_activity_and_staff(
+                self.session, activity_id, staff_id
+            )
+        )
+        if participation is None:
+            await application_call_repository.create_activity_staff(
+                self.session, activity_id, staff_id
+            )
+            return True
+        if participation.act_staff_attended is False:
+            await application_call_repository.reactivate_activity_staff(
+                self.session, participation, datetime.now(UTC)
+            )
+            return True
+        return False
+
     async def _validate_open_call(self, call: ApplicationCall) -> None:
         """Valida que la convocatoria esté abierta.
 
@@ -732,6 +761,7 @@ class ApplicationCallService:
 
         En una única transacción:
         - Cada elegido pasa a 'seleccionada' y se registra en activity_staff (attended NULL).
+        - Si ya existe una participación, no se duplica; si estaba en attended=False, se reactiva.
         - Las aceptadas restantes pasan a 'en_espera'.
         - Las rechazadas no cambian.
         - La convocatoria pasa a 'cerrada'.
@@ -791,12 +821,10 @@ class ApplicationCallService:
                     await application_call_repository.update_application_status(
                         self.session, app, ApplicationStatus.SELECTED
                     )
-                    await application_call_repository.create_activity_staff(
-                        self.session,
-                        call.call_id_activity,
-                        app.application_id_staff,
-                    )
-                    newly_selected.append(app.student_staff)
+                    if await self._ensure_activity_staff_participation(
+                        call.call_id_activity, app.application_id_staff
+                    ):
+                        newly_selected.append(app.student_staff)
 
             for app in applications:
                 if (
@@ -844,7 +872,9 @@ class ApplicationCallService:
         - en_espera → seleccionada: el coordinador suma después a la lista de espera.
         - seleccionada: sin salida en este servicio (bajas = attended false, fuera de alcance).
 
-        Al pasar a 'seleccionada' se registra la fila en activity_staff.
+        Al pasar a 'seleccionada' se registra la fila en activity_staff. Si ya
+        existe una participación, no se duplica; si estaba en attended=False,
+        se reactiva.
 
         Args:
             call_id (int): Identificador de la convocatoria.
@@ -901,15 +931,14 @@ class ApplicationCallService:
                 ),
             )
 
+        should_notify = False
         try:
             updated = await application_call_repository.update_application_status(
                 self.session, application, new_status
             )
             if new_status == ApplicationStatus.SELECTED:
-                await application_call_repository.create_activity_staff(
-                    self.session,
-                    call.call_id_activity,
-                    application.application_id_staff,
+                should_notify = await self._ensure_activity_staff_participation(
+                    call.call_id_activity, application.application_id_staff
                 )
             await self.session.commit()
         except IntegrityError:
@@ -919,7 +948,7 @@ class ApplicationCallService:
                 detail="El laborante ya estaba registrado en activity_staff para esta actividad.",
             )
 
-        if new_status == ApplicationStatus.SELECTED:
+        if should_notify:
             await self._notify_staff_assigned(
                 call.call_id_activity,
                 self._recipients_for_assignment([application.student_staff]),
