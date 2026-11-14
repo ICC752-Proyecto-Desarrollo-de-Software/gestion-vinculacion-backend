@@ -12,6 +12,7 @@ from app.modules.application_call.models.activity_invitation_model import (
     ActivityInvitation,
     InvitationStatus,
 )
+from app.modules.application_call.models.activity_staff_model import ActivityStaff
 from app.modules.application_call.repositories import (
     application_call_repository,
 )
@@ -98,31 +99,8 @@ class InvitationService:
             degree_name=degree.degree_name if degree is not None else None,
         )
 
-    async def create_invitations(
-        self, activity_id: str, staff_ids: list[int]
-    ) -> list[InvitationResponse]:
-        """Crea o reenvía invitaciones directas a una actividad.
-
-        Args:
-            activity_id (str): Identificador de la actividad.
-            staff_ids (list[int]): Identificadores de los laborantes a invitar.
-
-        Returns:
-            list[InvitationResponse]: Invitaciones creadas o reenviadas.
-
-        Raises:
-            HTTPException: 400 si no se recibe ningún laborante; 404 si la
-                actividad o algún laborante no existe; 403 si el laborante no
-                está aprobado; 409 si la actividad no está disponible o si
-                alguna invitación ya fue aceptada.
-        """
-        unique_staff_ids = list(dict.fromkeys(staff_ids))
-        if not unique_staff_ids:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Debe indicar al menos un laborante para invitar.",
-            )
-
+    async def _get_activity_or_404(self, activity_id: str) -> Activity:
+        """Obtiene una actividad o lanza 404 si no existe."""
         activity = await application_call_repository.get_activity_by_id(
             self.session, activity_id
         )
@@ -131,22 +109,42 @@ class InvitationService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"La actividad con id {activity_id} no existe en el sistema.",
             )
+        return activity
 
-        now = datetime.now(UTC)
+    def _deduplicate_staff_ids(self, staff_ids: list[int]) -> list[int]:
+        """Deduplica los IDs de laborantes preservando su orden de entrada."""
+        unique_staff_ids = list(dict.fromkeys(staff_ids))
+        if not unique_staff_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Debe indicar al menos un laborante para invitar.",
+            )
+        return unique_staff_ids
+
+    def _ensure_activity_available(
+        self, activity: Activity, now: datetime, action: str
+    ) -> None:
+        """Valida que la actividad siga disponible para la acción indicada."""
         if not _is_activity_available(activity, now):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    "La actividad no está disponible para invitaciones: debe "
+                    f"La actividad no está disponible para {action}: debe "
                     "estar programada y no haber terminado."
                 ),
             )
 
-        staff_list: list[StudentStaff] = []
-        for staff_id in unique_staff_ids:
-            staff = await application_call_repository.get_staff_by_id(
-                self.session, staff_id
+    async def _get_approved_staff(self, staff_ids: list[int]) -> list[StudentStaff]:
+        """Obtiene y valida los laborantes aprobados en una sola consulta."""
+        staff_by_id = {
+            staff.id_staff: staff
+            for staff in await application_call_repository.get_staff_by_ids(
+                self.session, staff_ids
             )
+        }
+        staff_list: list[StudentStaff] = []
+        for staff_id in staff_ids:
+            staff = staff_by_id.get(staff_id)
             if not staff:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -158,14 +156,56 @@ class InvitationService:
                     detail=f"El perfil del laborante con id {staff_id} no está aprobado.",
                 )
             staff_list.append(staff)
+        return staff_list
 
-        existing_invitations: list[ActivityInvitation | None] = []
+    async def _get_existing_invitations(
+        self, activity_id: str, staff_list: list[StudentStaff]
+    ) -> list[ActivityInvitation | None]:
+        """Obtiene las invitaciones existentes alineadas con los laborantes."""
+        invitations = await application_call_repository.list_invitations_by_activity_and_staff_ids(
+            self.session,
+            activity_id,
+            [staff.id_staff for staff in staff_list],
+        )
+        invitations_by_staff = {
+            invitation.invitation_id_staff: invitation for invitation in invitations
+        }
+        return [invitations_by_staff.get(staff.id_staff) for staff in staff_list]
+
+    async def _ensure_no_active_participation(
+        self, activity_id: str, staff_list: list[StudentStaff]
+    ) -> None:
+        """Rechaza invitar a laborantes ya asignados a la actividad."""
+        participations = await application_call_repository.list_activity_staff_by_activity_and_staff_ids(
+            self.session,
+            activity_id,
+            [staff.id_staff for staff in staff_list],
+        )
+        participation_by_staff: dict[int, ActivityStaff] = {
+            participation.act_staff_id_staff: participation
+            for participation in participations
+        }
         for staff in staff_list:
-            invitation = (
-                await application_call_repository.get_invitation_by_activity_and_staff(
-                    self.session, activity_id, staff.id_staff
+            participation = participation_by_staff.get(staff.id_staff)
+            if (
+                participation is not None
+                and participation.act_staff_attended is not False
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"El laborante con id {staff.id_staff} ya está asignado "
+                        "a esta actividad."
+                    ),
                 )
-            )
+
+    def _ensure_no_accepted_invitation(
+        self,
+        staff_list: list[StudentStaff],
+        existing_invitations: list[ActivityInvitation | None],
+    ) -> None:
+        """Rechaza reinvitar a un laborante que ya aceptó."""
+        for staff, invitation in zip(staff_list, existing_invitations, strict=True):
             if (
                 invitation is not None
                 and invitation.invitation_status == InvitationStatus.ACCEPTED
@@ -177,14 +217,21 @@ class InvitationService:
                         "invitación para esta actividad."
                     ),
                 )
-            existing_invitations.append(invitation)
 
+    async def _create_or_resend_invitations(
+        self,
+        activity: Activity,
+        staff_list: list[StudentStaff],
+        existing_invitations: list[ActivityInvitation | None],
+        now: datetime,
+    ) -> list[InvitationResponse]:
+        """Crea o reenvía las invitaciones y confirma la transacción."""
         responses: list[InvitationResponse] = []
         try:
             for staff, invitation in zip(staff_list, existing_invitations, strict=True):
                 if invitation is None:
                     invitation = await application_call_repository.create_invitation(
-                        self.session, activity_id, staff.id_staff
+                        self.session, activity.id_activity, staff.id_staff
                     )
                     invitation.invitation_status = InvitationStatus.PENDING
                     invitation.invitation_sent_at = now
@@ -205,8 +252,40 @@ class InvitationService:
                     "ellas ya existía para esta actividad."
                 ),
             )
-
         return responses
+
+    async def create_invitations(
+        self, activity_id: str, staff_ids: list[int]
+    ) -> list[InvitationResponse]:
+        """Crea o reenvía invitaciones directas a una actividad.
+
+        Args:
+            activity_id (str): Identificador de la actividad.
+            staff_ids (list[int]): Identificadores de los laborantes a invitar.
+
+        Returns:
+            list[InvitationResponse]: Invitaciones creadas o reenviadas.
+
+        Raises:
+            HTTPException: 400 si no se recibe ningún laborante; 404 si la
+                actividad o algún laborante no existe; 403 si el laborante no
+                está aprobado; 409 si la actividad no está disponible, si el
+                laborante ya está asignado o si alguna invitación ya fue
+                aceptada.
+        """
+        unique_staff_ids = self._deduplicate_staff_ids(staff_ids)
+        activity = await self._get_activity_or_404(activity_id)
+        now = datetime.now(UTC)
+        self._ensure_activity_available(activity, now, "invitaciones")
+        staff_list = await self._get_approved_staff(unique_staff_ids)
+        existing_invitations = await self._get_existing_invitations(
+            activity_id, staff_list
+        )
+        await self._ensure_no_active_participation(activity_id, staff_list)
+        self._ensure_no_accepted_invitation(staff_list, existing_invitations)
+        return await self._create_or_resend_invitations(
+            activity, staff_list, existing_invitations, now
+        )
 
     async def list_my_invitations(
         self, firebase_user: FirebaseUserSchema
@@ -271,6 +350,69 @@ class InvitationService:
             for invitation in invitations
         ]
 
+    async def _get_owned_pending_invitation(
+        self, invitation_id: int, staff: StudentStaff
+    ) -> ActivityInvitation:
+        """Obtiene la invitación pendiente del laborante autenticado."""
+        invitation = await application_call_repository.get_invitation_by_id(
+            self.session, invitation_id
+        )
+        if not invitation:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"La invitación con id {invitation_id} no existe.",
+            )
+        if invitation.invitation_id_staff != staff.id_staff:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="La invitación no pertenece al laborante autenticado.",
+            )
+        if invitation.invitation_status != InvitationStatus.PENDING:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="La invitación ya fue respondida.",
+            )
+        return invitation
+
+    async def _sync_participation_on_accept(
+        self, activity_id: str, staff_id: int, now: datetime
+    ) -> None:
+        """Crea o reactiva la participación del laborante al aceptar."""
+        participation = (
+            await application_call_repository.get_activity_staff_by_activity_and_staff(
+                self.session, activity_id, staff_id
+            )
+        )
+        if participation is None:
+            await application_call_repository.create_activity_staff(
+                self.session, activity_id, staff_id
+            )
+        elif participation.act_staff_attended is False:
+            await application_call_repository.reactivate_activity_staff(
+                self.session, participation, now
+            )
+
+    async def _update_and_commit_invitation_response(
+        self,
+        invitation: ActivityInvitation,
+        activity: Activity,
+        staff: StudentStaff,
+        new_status: InvitationStatus,
+        now: datetime,
+    ) -> InvitationResponse:
+        """Actualiza la invitación, arma la respuesta y confirma la transacción."""
+        await application_call_repository.update_invitation_response(
+            self.session, invitation, new_status, now
+        )
+        response = self._build_invitation_response(
+            invitation,
+            activity,
+            staff,
+            invitation.invitation_sent_at,
+        )
+        await self.session.commit()
+        return response
+
     async def respond_to_invitation(
         self,
         invitation_id: int,
@@ -293,61 +435,19 @@ class InvitationService:
                 está disponible.
         """
         staff = await self._resolve_staff_or_403(firebase_user)
-        invitation = await application_call_repository.get_invitation_by_id(
-            self.session, invitation_id
-        )
-        if not invitation:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"La invitación con id {invitation_id} no existe.",
-            )
-        if invitation.invitation_id_staff != staff.id_staff:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="La invitación no pertenece al laborante autenticado.",
-            )
-        if invitation.invitation_status != InvitationStatus.PENDING:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="La invitación ya fue respondida.",
-            )
-
+        invitation = await self._get_owned_pending_invitation(invitation_id, staff)
         activity = invitation.activity
         now = datetime.now(UTC)
-        if not _is_activity_available(activity, now):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "La actividad no está disponible para responder: debe "
-                    "estar programada y no haber terminado."
-                ),
-            )
-
+        self._ensure_activity_available(activity, now, "responder")
         new_status = InvitationStatus(data.status)
         try:
             if new_status == InvitationStatus.ACCEPTED:
-                participation = await application_call_repository.get_activity_staff_by_activity_and_staff(
-                    self.session, activity.id_activity, staff.id_staff
+                await self._sync_participation_on_accept(
+                    activity.id_activity, staff.id_staff, now
                 )
-                if participation is None:
-                    await application_call_repository.create_activity_staff(
-                        self.session, activity.id_activity, staff.id_staff
-                    )
-                elif participation.act_staff_attended is False:
-                    await application_call_repository.reactivate_activity_staff(
-                        self.session, participation, now
-                    )
-
-            await application_call_repository.update_invitation_response(
-                self.session, invitation, new_status, now
+            return await self._update_and_commit_invitation_response(
+                invitation, activity, staff, new_status, now
             )
-            response = self._build_invitation_response(
-                invitation,
-                activity,
-                staff,
-                invitation.invitation_sent_at,
-            )
-            await self.session.commit()
         except IntegrityError:
             await self.session.rollback()
             raise HTTPException(
@@ -357,5 +457,3 @@ class InvitationService:
                     "estaba asignado a esta actividad."
                 ),
             )
-
-        return response

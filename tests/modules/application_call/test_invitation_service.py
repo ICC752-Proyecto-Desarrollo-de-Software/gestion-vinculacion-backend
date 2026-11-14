@@ -141,8 +141,13 @@ async def test_create_invitations_new_pending(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock(return_value=staff)
-        mock_repo.get_invitation_by_activity_and_staff = AsyncMock(return_value=None)
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
+        mock_repo.list_invitations_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
+        )
+        mock_repo.list_activity_staff_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
+        )
         mock_repo.create_invitation = AsyncMock(return_value=invitation)
         mock_repo.reset_invitation_for_resend = AsyncMock()
 
@@ -181,9 +186,12 @@ async def test_create_invitations_resends_existing(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock(return_value=staff)
-        mock_repo.get_invitation_by_activity_and_staff = AsyncMock(
-            return_value=invitation
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
+        mock_repo.list_invitations_by_activity_and_staff_ids = AsyncMock(
+            return_value=[invitation]
+        )
+        mock_repo.list_activity_staff_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
         )
         mock_repo.create_invitation = AsyncMock()
         mock_repo.reset_invitation_for_resend = AsyncMock(side_effect=reset_invitation)
@@ -208,9 +216,12 @@ async def test_create_invitations_reinvite_accepted_conflict(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock(return_value=staff)
-        mock_repo.get_invitation_by_activity_and_staff = AsyncMock(
-            return_value=invitation
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
+        mock_repo.list_invitations_by_activity_and_staff_ids = AsyncMock(
+            return_value=[invitation]
+        )
+        mock_repo.list_activity_staff_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
         )
         mock_repo.create_invitation = AsyncMock()
         mock_repo.reset_invitation_for_resend = AsyncMock()
@@ -222,6 +233,73 @@ async def test_create_invitations_reinvite_accepted_conflict(
     mock_repo.create_invitation.assert_not_awaited()
     mock_repo.reset_invitation_for_resend.assert_not_awaited()
     mock_session.commit.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("attended", [None, True])
+async def test_create_invitations_active_participation_conflict(
+    service: InvitationService,
+    mock_session: AsyncMock,
+    attended: bool | None,
+) -> None:
+    """Rechaza invitar a un laborante que ya está asignado a la actividad."""
+    activity = _activity()
+    staff = _staff()
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_id_staff = 10
+    participation.act_staff_attended = attended
+
+    with patch(REPO_PATH) as mock_repo:
+        mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
+        mock_repo.list_invitations_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
+        )
+        mock_repo.list_activity_staff_by_activity_and_staff_ids = AsyncMock(
+            return_value=[participation]
+        )
+        mock_repo.create_invitation = AsyncMock()
+        mock_repo.reset_invitation_for_resend = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc:
+            await service.create_invitations("act-001", [10])
+
+    assert exc.value.status_code == 409
+    mock_repo.create_invitation.assert_not_awaited()
+    mock_repo.reset_invitation_for_resend.assert_not_awaited()
+    mock_session.commit.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_create_invitations_attended_false_allows_invitation(
+    service: InvitationService,
+    mock_session: AsyncMock,
+) -> None:
+    """Permite invitar cuando la participación previa fue marcada como no asistida."""
+    activity = _activity()
+    staff = _staff()
+    invitation = _invitation()
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_id_staff = 10
+    participation.act_staff_attended = False
+
+    with patch(REPO_PATH) as mock_repo:
+        mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
+        mock_repo.list_invitations_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
+        )
+        mock_repo.list_activity_staff_by_activity_and_staff_ids = AsyncMock(
+            return_value=[participation]
+        )
+        mock_repo.create_invitation = AsyncMock(return_value=invitation)
+        mock_repo.reset_invitation_for_resend = AsyncMock()
+
+        result = await service.create_invitations("act-001", [10])
+
+    assert len(result) == 1
+    mock_repo.create_invitation.assert_awaited_once_with(mock_session, "act-001", 10)
+    mock_session.commit.assert_awaited_once()
 
 
 @pytest.mark.anyio
@@ -243,13 +321,13 @@ async def test_create_invitations_activity_unavailable(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock()
+        mock_repo.get_staff_by_ids = AsyncMock()
 
         with pytest.raises(HTTPException) as exc:
             await service.create_invitations("act-001", [10])
 
     assert exc.value.status_code == 409
-    mock_repo.get_staff_by_id.assert_not_awaited()
+    mock_repo.get_staff_by_ids.assert_not_awaited()
 
 
 @pytest.mark.anyio
@@ -261,7 +339,7 @@ async def test_create_invitations_unknown_staff(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock(return_value=None)
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[])
 
         with pytest.raises(HTTPException) as exc:
             await service.create_invitations("act-001", [99])
@@ -279,7 +357,7 @@ async def test_create_invitations_unapproved_staff(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock(return_value=staff)
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
 
         with pytest.raises(HTTPException) as exc:
             await service.create_invitations("act-001", [10])
@@ -309,8 +387,13 @@ async def test_create_invitations_integrity_error(
 
     with patch(REPO_PATH) as mock_repo:
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
-        mock_repo.get_staff_by_id = AsyncMock(return_value=staff)
-        mock_repo.get_invitation_by_activity_and_staff = AsyncMock(return_value=None)
+        mock_repo.get_staff_by_ids = AsyncMock(return_value=[staff])
+        mock_repo.list_invitations_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
+        )
+        mock_repo.list_activity_staff_by_activity_and_staff_ids = AsyncMock(
+            return_value=[]
+        )
         mock_repo.create_invitation = AsyncMock(
             side_effect=IntegrityError("dup", {}, Exception())
         )

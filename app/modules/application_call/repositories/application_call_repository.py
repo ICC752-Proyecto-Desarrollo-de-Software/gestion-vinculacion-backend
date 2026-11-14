@@ -371,6 +371,33 @@ async def get_staff_by_id(session: AsyncSession, staff_id: int) -> StudentStaff 
     return result.scalars().first()
 
 
+async def get_staff_by_ids(
+    session: AsyncSession, staff_ids: list[int]
+) -> list[StudentStaff]:
+    """Obtiene los perfiles de laborante que existan para una lista de IDs.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        staff_ids (list[int]): Identificadores de laborantes a buscar.
+
+    Returns:
+        list[StudentStaff]: Laborantes encontrados con usuario, carrera y facultad
+            cargados. Los IDs inexistentes se omiten.
+    """
+    if not staff_ids:
+        return []
+    stmt = (
+        select(StudentStaff)
+        .options(
+            selectinload(StudentStaff.user),
+            selectinload(StudentStaff.degree).selectinload(Degree.faculty),
+        )
+        .where(StudentStaff.id_staff.in_(staff_ids))
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def search_staff_for_assignment(
     session: AsyncSession,
     q: str | None = None,
@@ -715,6 +742,30 @@ async def get_invitation_by_activity_and_staff(
     return result.scalars().first()
 
 
+async def list_invitations_by_activity_and_staff_ids(
+    session: AsyncSession, activity_id: str, staff_ids: list[int]
+) -> list[ActivityInvitation]:
+    """Obtiene las invitaciones de varios laborantes para una actividad.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+        staff_ids (list[int]): Identificadores de los laborantes a consultar.
+
+    Returns:
+        list[ActivityInvitation]: Invitaciones encontradas. Los laborantes sin
+            invitación se omiten.
+    """
+    if not staff_ids:
+        return []
+    stmt = select(ActivityInvitation).where(
+        ActivityInvitation.invitation_id_activity == activity_id,
+        ActivityInvitation.invitation_id_staff.in_(staff_ids),
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def list_invitations_by_staff(
     session: AsyncSession, staff_id: int
 ) -> list[ActivityInvitation]:
@@ -725,7 +776,8 @@ async def list_invitations_by_staff(
         staff_id (int): Identificador del laborante.
 
     Returns:
-        list[ActivityInvitation]: Invitaciones ordenadas por envío descendente.
+        list[ActivityInvitation]: Invitaciones ordenadas por envío descendente y,
+            ante empate, por ID descendente.
     """
     stmt = (
         select(ActivityInvitation)
@@ -739,7 +791,10 @@ async def list_invitations_by_staff(
             ),
         )
         .where(ActivityInvitation.invitation_id_staff == staff_id)
-        .order_by(ActivityInvitation.invitation_sent_at.desc())
+        .order_by(
+            ActivityInvitation.invitation_sent_at.desc(),
+            ActivityInvitation.id_invitation.desc(),
+        )
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
@@ -755,7 +810,8 @@ async def list_invitations_by_activity(
         activity_id (str): Identificador de la actividad.
 
     Returns:
-        list[ActivityInvitation]: Invitaciones ordenadas por envío descendente.
+        list[ActivityInvitation]: Invitaciones ordenadas por envío descendente y,
+            ante empate, por ID descendente.
     """
     stmt = (
         select(ActivityInvitation)
@@ -769,7 +825,10 @@ async def list_invitations_by_activity(
             ),
         )
         .where(ActivityInvitation.invitation_id_activity == activity_id)
-        .order_by(ActivityInvitation.invitation_sent_at.desc())
+        .order_by(
+            ActivityInvitation.invitation_sent_at.desc(),
+            ActivityInvitation.id_invitation.desc(),
+        )
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
@@ -859,6 +918,30 @@ async def get_activity_staff_by_activity_and_staff(
     )
     result = await session.execute(stmt)
     return result.scalars().first()
+
+
+async def list_activity_staff_by_activity_and_staff_ids(
+    session: AsyncSession, activity_id: str, staff_ids: list[int]
+) -> list[ActivityStaff]:
+    """Obtiene las participaciones de varios laborantes en una actividad.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        activity_id (str): Identificador de la actividad.
+        staff_ids (list[int]): Identificadores de los laborantes a consultar.
+
+    Returns:
+        list[ActivityStaff]: Participaciones encontradas, incluidas las marcadas
+            como no asistidas. Los laborantes sin participación se omiten.
+    """
+    if not staff_ids:
+        return []
+    stmt = select(ActivityStaff).where(
+        ActivityStaff.act_staff_id_activity == activity_id,
+        ActivityStaff.act_staff_id_staff.in_(staff_ids),
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
 
 
 async def reactivate_activity_staff(
