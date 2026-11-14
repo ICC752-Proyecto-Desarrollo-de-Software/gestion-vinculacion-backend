@@ -79,7 +79,7 @@ def _create_mock_participation(
     activity_id: str,
     start_dt: datetime,
     end_dt: datetime,
-    payment: int,
+    hourly_payment: int,
     staff_id: int,
     enrollment_number: str,
     first_name: str,
@@ -117,7 +117,7 @@ def _create_mock_participation(
         activity_end_datetime=end_dt,
         activity_type=ActivityType.TALK,
         activity_status=ActivityStatus.FINISHED,
-        activity_hourly_payment=payment,
+        activity_hourly_payment=hourly_payment,
         activity_id_coordinator=1,
     )
 
@@ -159,7 +159,7 @@ def test_preview_payment_report_endpoint(client: TestClient) -> None:
         activity_id="act-1",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
-        payment=30000,
+        hourly_payment=30000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -178,9 +178,11 @@ def test_preview_payment_report_endpoint(client: TestClient) -> None:
         assert data["year"] == 2026
         assert data["total_staff"] == 1
         assert data["total_hours"] == 2.0
-        assert data["total_payment_clp"] == 30000
+        assert data["total_payment_clp"] == 60000
         assert data["items"][0]["enrollment_number"] == "2021001"
         assert data["items"][0]["activities"][0]["activity_date"] == "21-sept"
+        assert data["items"][0]["activities"][0]["hourly_payment_clp"] == 30000
+        assert data["items"][0]["activities"][0]["payment_clp"] == 60000
 
 
 def test_export_payment_report_daily_endpoint(client: TestClient) -> None:
@@ -189,7 +191,7 @@ def test_export_payment_report_daily_endpoint(client: TestClient) -> None:
         activity_id="act-1",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
-        payment=30000,
+        hourly_payment=30000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -228,7 +230,7 @@ def test_export_payment_report_sbl_endpoint(client: TestClient) -> None:
         activity_id="act-1",
         start_dt=datetime(2026, 9, 21, 10, 0, tzinfo=SANTIAGO_TZ),
         end_dt=datetime(2026, 9, 21, 12, 0, tzinfo=SANTIAGO_TZ),
-        payment=50000,
+        hourly_payment=50000,
         staff_id=1,
         enrollment_number="2021001",
         first_name="Ana",
@@ -257,7 +259,7 @@ def test_export_payment_report_sbl_endpoint(client: TestClient) -> None:
         assert ws.cell(row=2, column=1).value == "2021001"
         assert ws.cell(row=2, column=2).value in ("", None)
         assert ws.cell(row=2, column=3).value in ("", None)
-        assert ws.cell(row=2, column=4).value == 50000
+        assert ws.cell(row=2, column=4).value == 100000
         assert ws.cell(row=2, column=5).value == 9
 
 

@@ -51,7 +51,7 @@ class ActivityInfo(BaseModel):
     activity_type: str
     start_datetime: datetime
     end_datetime: datetime
-    payment: int | None = None
+    hourly_payment: int | None = None
     coordinator_name: str | None = None
     coordinator_email: str | None = None
 

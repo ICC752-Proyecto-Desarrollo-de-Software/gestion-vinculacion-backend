@@ -2,6 +2,7 @@
 
 import io
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,6 +93,34 @@ class ReportService:
         ).total_seconds()
         return round(max(seconds, 0.0) / 3600.0, 2)
 
+    @staticmethod
+    def _compute_activity_payment(activity: Activity) -> int:
+        """Calcula los honorarios devengados en CLP por una actividad asistida.
+
+        Multiplica la tarifa por hora (activity_hourly_payment) por la duración
+        exacta en horas, aplicando redondeo HALF_UP al entero más cercano.
+        Si la tarifa no está definida o la duración es menor o igual a cero, retorna 0.
+
+        Args:
+            activity (Activity): Entidad de actividad con marcas de tiempo y tarifa horaria.
+
+        Returns:
+            int: Monto devengado en CLP redondeado con ROUND_HALF_UP.
+        """
+        hourly_rate = activity.activity_hourly_payment
+        if not hourly_rate:
+            return 0
+
+        seconds = (
+            activity.activity_end_datetime - activity.activity_start_datetime
+        ).total_seconds()
+        if seconds <= 0:
+            return 0
+
+        exact_hours = Decimal(str(seconds)) / Decimal(3600)
+        total = Decimal(str(hourly_rate)) * exact_hours
+        return int(total.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
     async def get_my_kpis(
         self,
         firebase_user: FirebaseUserSchema | str,
@@ -151,7 +180,9 @@ class ReportService:
             total_hours = round(
                 sum(self._compute_activity_hours(act) for act in activities), 2
             )
-            total_payment = sum(act.activity_hourly_payment or 0 for act in activities)
+            total_payment = sum(
+                self._compute_activity_payment(act) for act in activities
+            )
             return LaboranteKpiItem(
                 activities_attended=len(activities),
                 total_hours=total_hours,
@@ -208,7 +239,8 @@ class ReportService:
                 }
 
             hours = self._compute_activity_hours(activity)
-            payment = activity.activity_hourly_payment or 0
+            payment = self._compute_activity_payment(activity)
+            hourly_payment = activity.activity_hourly_payment or 0
             formatted_date = format_short_date(activity.activity_start_datetime)
             native_date = activity.activity_start_datetime.astimezone(
                 SANTIAGO_TZ
@@ -227,6 +259,7 @@ class ReportService:
                     activity_date_raw=native_date,
                     activity_type=activity_type_val,
                     duration_hours=hours,
+                    hourly_payment_clp=hourly_payment,
                     payment_clp=payment,
                 )
             )
@@ -314,11 +347,6 @@ class ReportService:
             rows = []
             for item in report.items:
                 for act in item.activities:
-                    hourly_rate = (
-                        round(act.payment_clp / act.duration_hours, 2)
-                        if act.duration_hours > 0
-                        else 0.0
-                    )
                     rows.append(
                         [
                             act.activity_date_raw,
@@ -326,7 +354,7 @@ class ReportService:
                             item.enrollment_number,
                             act.activity_type.capitalize(),
                             act.duration_hours,
-                            hourly_rate,
+                            act.hourly_payment_clp,
                             act.payment_clp,
                         ]
                     )

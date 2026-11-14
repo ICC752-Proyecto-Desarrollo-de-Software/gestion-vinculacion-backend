@@ -38,7 +38,7 @@ def _activity(**overrides: Any) -> ActivityInfo:
         "activity_type": "Feria",
         "start_datetime": datetime(2026, 11, 10, 12, 0, tzinfo=UTC),
         "end_datetime": datetime(2026, 11, 10, 15, 0, tzinfo=UTC),
-        "payment": 30000,
+        "hourly_payment": 30000,
         "coordinator_name": "Carlos Soto",
         "coordinator_email": "carlos@ufrontera.cl",
     }
@@ -148,10 +148,11 @@ def test_payment_and_coordinator_are_shown_only_when_present() -> None:
     recipient = RecipientInfo(name="Ana Pérez", email="ana@ufromail.cl")
     full = renderer.render(ActivityCancelledPayload(activity=_activity()), recipient)
     assert "$30.000" in full.text and "carlos@ufrontera.cl" in full.text
+    assert "Pago por hora: $30.000" in full.text
     bare = renderer.render(
         ActivityCancelledPayload(
             activity=_activity(
-                payment=None, coordinator_name=None, coordinator_email=None
+                hourly_payment=None, coordinator_name=None, coordinator_email=None
             )
         ),
         recipient,
