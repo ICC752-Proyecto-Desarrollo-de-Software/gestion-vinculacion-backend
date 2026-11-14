@@ -243,6 +243,9 @@ async def test_confirm_selection_notifies_only_newly_selected(
         mock_repo.list_applications_by_call = AsyncMock(return_value=[new, old])
         mock_repo.update_application_status = AsyncMock()
         mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=None
+        )
         mock_repo.update_call_status = AsyncMock()
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
         mock_repo.count_applications_by_call = AsyncMock(return_value={})
@@ -284,6 +287,9 @@ async def test_update_application_status_notifies_only_on_selected(
         mock_repo.get_application_by_id = AsyncMock(return_value=application)
         mock_repo.update_application_status = AsyncMock(return_value=application)
         mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=None
+        )
         mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
         service._build_application_response = MagicMock()
         await service.update_application_status(

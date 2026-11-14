@@ -27,6 +27,7 @@ from app.modules.application_call.repositories import (
 )
 from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
+    ApplicationStatusUpdate,
     CallApplicationCreate,
     ConfirmSelectionRequest,
 )
@@ -367,6 +368,9 @@ async def test_confirm_selection_partial_creates_staff_and_waitlist(
         )
         mock_repo.update_application_status = AsyncMock()
         mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=None
+        )
         mock_repo.update_call_status = AsyncMock()
         mock_repo.count_applications_by_call = AsyncMock(return_value={})
         result = await service.confirm_selection(1, body)
@@ -374,6 +378,191 @@ async def test_confirm_selection_partial_creates_staff_and_waitlist(
         mock_repo.create_activity_staff.assert_called_once()
         assert mock_repo.update_application_status.call_count >= 2
         mock_session.commit.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("attended", [None, True])
+async def test_confirm_selection_skips_existing_active_participation(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_call_open: MagicMock,
+    attended: bool | None,
+) -> None:
+    """Valida que confirmar selección no duplique una participación activa."""
+    body = ConfirmSelectionRequest(selected_ids=[100])
+    closed_call = MagicMock(spec=ApplicationCall)
+    closed_call.id_call = 1
+    closed_call.call_id_activity = "act-001"
+    closed_call.call_status = CallStatus.CLOSED
+    closed_call.call_created_at = fake_call_open.call_created_at
+    closed_call.degrees = []
+
+    application = MagicMock(spec=CallApplication)
+    application.id_application = 100
+    application.application_status = ApplicationStatus.ACCEPTED
+    application.application_id_staff = 10
+    application.student_staff = MagicMock()
+
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_attended = attended
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_call_by_id = AsyncMock(side_effect=[fake_call_open, closed_call])
+        mock_repo.list_applications_by_call = AsyncMock(return_value=[application])
+        mock_repo.update_application_status = AsyncMock()
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.reactivate_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=participation
+        )
+        mock_repo.update_call_status = AsyncMock()
+        mock_repo.count_applications_by_call = AsyncMock(return_value={})
+
+        result = await service.confirm_selection(1, body)
+
+    assert result.call_status == CallStatus.CLOSED
+    mock_repo.create_activity_staff.assert_not_awaited()
+    mock_repo.reactivate_activity_staff.assert_not_awaited()
+    mock_repo.update_application_status.assert_awaited_once_with(
+        mock_session, application, ApplicationStatus.SELECTED
+    )
+    mock_session.commit.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_confirm_selection_reactivates_attended_false(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_call_open: MagicMock,
+) -> None:
+    """Valida que confirmar selección reactive una participación no asistida."""
+    body = ConfirmSelectionRequest(selected_ids=[100])
+    closed_call = MagicMock(spec=ApplicationCall)
+    closed_call.id_call = 1
+    closed_call.call_id_activity = "act-001"
+    closed_call.call_status = CallStatus.CLOSED
+    closed_call.call_created_at = fake_call_open.call_created_at
+    closed_call.degrees = []
+
+    application = MagicMock(spec=CallApplication)
+    application.id_application = 100
+    application.application_status = ApplicationStatus.ACCEPTED
+    application.application_id_staff = 10
+    application.student_staff = MagicMock()
+
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_attended = False
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_call_by_id = AsyncMock(side_effect=[fake_call_open, closed_call])
+        mock_repo.list_applications_by_call = AsyncMock(return_value=[application])
+        mock_repo.update_application_status = AsyncMock()
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.reactivate_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=participation
+        )
+        mock_repo.update_call_status = AsyncMock()
+        mock_repo.count_applications_by_call = AsyncMock(return_value={})
+
+        result = await service.confirm_selection(1, body)
+
+    assert result.call_status == CallStatus.CLOSED
+    mock_repo.create_activity_staff.assert_not_awaited()
+    mock_repo.reactivate_activity_staff.assert_awaited_once()
+    mock_session.commit.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("attended", [None, True])
+async def test_update_application_status_skips_existing_active_participation(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    attended: bool | None,
+) -> None:
+    """Valida que pasar a seleccionada no duplique una participación activa."""
+    call = MagicMock(spec=ApplicationCall)
+    call.id_call = 1
+    call.call_id_activity = "act-001"
+    call.call_status = CallStatus.CLOSED
+
+    application = MagicMock(spec=CallApplication)
+    application.id_application = 100
+    application.application_id_call = 1
+    application.application_id_staff = 10
+    application.application_status = ApplicationStatus.WAITLISTED
+    application.student_staff = MagicMock()
+
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_attended = attended
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_call_by_id = AsyncMock(return_value=call)
+        mock_repo.get_application_by_id = AsyncMock(return_value=application)
+        mock_repo.update_application_status = AsyncMock(return_value=application)
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.reactivate_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=participation
+        )
+        service._build_application_response = MagicMock()
+
+        await service.update_application_status(
+            1, 100, ApplicationStatusUpdate(status=ApplicationStatus.SELECTED)
+        )
+
+    mock_repo.create_activity_staff.assert_not_awaited()
+    mock_repo.reactivate_activity_staff.assert_not_awaited()
+    mock_session.commit.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_update_application_status_reactivates_attended_false(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+) -> None:
+    """Valida que pasar a seleccionada reactive una participación no asistida."""
+    call = MagicMock(spec=ApplicationCall)
+    call.id_call = 1
+    call.call_id_activity = "act-001"
+    call.call_status = CallStatus.CLOSED
+
+    application = MagicMock(spec=CallApplication)
+    application.id_application = 100
+    application.application_id_call = 1
+    application.application_id_staff = 10
+    application.application_status = ApplicationStatus.WAITLISTED
+    application.student_staff = MagicMock()
+
+    participation = MagicMock(spec=ActivityStaff)
+    participation.act_staff_attended = False
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_call_by_id = AsyncMock(return_value=call)
+        mock_repo.get_application_by_id = AsyncMock(return_value=application)
+        mock_repo.update_application_status = AsyncMock(return_value=application)
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.reactivate_activity_staff = AsyncMock()
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=participation
+        )
+        service._build_application_response = MagicMock()
+
+        await service.update_application_status(
+            1, 100, ApplicationStatusUpdate(status=ApplicationStatus.SELECTED)
+        )
+
+    mock_repo.create_activity_staff.assert_not_awaited()
+    mock_repo.reactivate_activity_staff.assert_awaited_once()
+    mock_session.commit.assert_awaited_once()
 
 
 def _fake_available_call(
