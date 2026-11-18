@@ -1,8 +1,15 @@
-"""Módulo transversal para generación y exportación de documentos ofimáticos en memoria."""
+"""Utilidades compartidas de generación de documentos en memoria (Excel y PDF)."""
 
-from app.shared.document_generation.excel_service import (
-    ExcelGenerator,
-    format_short_date,
+from app.shared.document_generation.excel_service import ExcelGenerator
+from app.shared.document_generation.pdf_service import (
+    CertificateActivityItem,
+    CertificatePdfPayload,
+    PdfGenerator,
 )
 
-__all__ = ["ExcelGenerator", "format_short_date"]
+__all__ = [
+    "CertificateActivityItem",
+    "CertificatePdfPayload",
+    "ExcelGenerator",
+    "PdfGenerator",
+]

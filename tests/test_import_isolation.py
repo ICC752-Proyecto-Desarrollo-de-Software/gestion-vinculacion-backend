@@ -17,6 +17,7 @@ MODULES = [
     "app.shared.notifications",
     "app.shared.notifications.schemas.notification_schema",
     "app.main",
+    "app.modules.certificates",
 ]
 
 
