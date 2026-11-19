@@ -108,8 +108,8 @@ async def test_list_activities_filter_cancelled_clause() -> None:
 
 
 @pytest.mark.anyio
-async def test_list_activities_no_status_filter() -> None:
-    """Valida que sin filtro de estado no se agregue condición de activity_status."""
+async def test_list_activities_no_status_filter_excludes_cancelled() -> None:
+    """Valida que por defecto se excluyan las actividades canceladas."""
     mock_db = AsyncMock()
     mock_result = MagicMock()
     mock_result.scalars.return_value.all.return_value = []
@@ -121,7 +121,8 @@ async def test_list_activities_no_status_filter() -> None:
 
     assert mock_db.execute.called
     stmt = mock_db.execute.call_args[0][0]
-    assert stmt.whereclause is None
+    where_str = str(stmt.whereclause)
+    assert "activities.activity_status !=" in where_str
 
 
 @pytest.mark.anyio

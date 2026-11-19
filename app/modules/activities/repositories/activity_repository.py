@@ -116,6 +116,8 @@ class ActivityRepository:
                 ensure_santiago(now) if now is not None else datetime.now(SANTIAGO_TZ)
             )
             stmt = stmt.where(self._build_status_clause(activity_status, ref_now))
+        else:
+            stmt = stmt.where(Activity.activity_status != ActivityStatus.CANCELLED)
         if id_coordinator is not None:
             stmt = stmt.where(Activity.activity_id_coordinator == id_coordinator)
 
