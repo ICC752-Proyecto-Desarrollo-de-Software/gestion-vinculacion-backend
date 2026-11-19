@@ -49,7 +49,7 @@ app.add_middleware(
 
 
 @app.get("/health")
-async def health_check():
+async def health_check() -> dict[str, str]:
     """Endpoint de healthcheck. Devuelve 200 OK si el backend está listo."""
     return {"status": "ok", "service": "backend"}
 
@@ -57,7 +57,7 @@ async def health_check():
 app.include_router(api_router)
 
 
-def main():
+def main() -> None:
     print("Hello from gestion-vinculacion-backend!")
 
 
