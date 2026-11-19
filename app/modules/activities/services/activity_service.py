@@ -5,6 +5,7 @@ y Google Calendar API (títulos, descripciones, ubicaciones y eventos de calenda
 Diseñado modularmente con funciones privadas de propósito único y documentación detallada.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
@@ -287,7 +288,9 @@ class ActivityService:
         # 1. Crear primero el evento en Google Calendar
         calendar_dto = _build_calendar_create_dto(data)
         try:
-            created_event = self.calendar_service.create_event(calendar_dto)
+            created_event = await asyncio.to_thread(
+                self.calendar_service.create_event, calendar_dto
+            )
         except (RuntimeError, ConnectionError, OSError) as exc:
             logger.error(f"Fallo al registrar evento en Google Calendar: {exc}")
             raise HTTPException(
@@ -317,7 +320,9 @@ class ActivityService:
             )
             # Intentar rollback de Calendar para evitar eventos huérfanos
             try:
-                self.calendar_service.delete_event(created_event.id)
+                await asyncio.to_thread(
+                    self.calendar_service.delete_event, created_event.id
+                )
             except (RuntimeError, ValueError, OSError) as rollback_exc:
                 logger.warning(
                     f"No se pudo compensar la creación en Calendar: {rollback_exc}"
@@ -348,7 +353,9 @@ class ActivityService:
 
         calendar_event = None
         try:
-            calendar_event = self.calendar_service.get_event(activity_id)
+            calendar_event = await asyncio.to_thread(
+                self.calendar_service.get_event, activity_id
+            )
             if (
                 activity.activity_status != ActivityStatus.CANCELLED
                 and calendar_event.status == "cancelled"
@@ -371,14 +378,15 @@ class ActivityService:
 
         return _build_activity_response(activity, calendar_event)
 
-    def _load_calendar_events_map(
+    async def _load_calendar_events_map(
         self,
         time_min: datetime | None,
         time_max: datetime | None,
     ) -> dict[str, CalendarEventResponse]:
         """Carga y mapea eventos de Google Calendar por identificador único."""
         try:
-            cal_res = self.calendar_service.list_events(
+            cal_res = await asyncio.to_thread(
+                self.calendar_service.list_events,
                 time_min=time_min,
                 time_max=time_max,
                 max_results=250,
@@ -407,7 +415,7 @@ class ActivityService:
             activity_status=activity_status,
             id_coordinator=id_coordinator,
         )
-        calendar_events_map = self._load_calendar_events_map(time_min, time_max)
+        calendar_events_map = await self._load_calendar_events_map(time_min, time_max)
 
         cancelled_to_sync = [
             act.id_activity
@@ -476,7 +484,8 @@ class ActivityService:
         if has_calendar_fields:
             cal_update = _build_calendar_update_dto(data)
             try:
-                updated_calendar_event = self.calendar_service.update_event(
+                updated_calendar_event = await asyncio.to_thread(
+                    self.calendar_service.update_event,
                     event_id=activity_id,
                     event_data=cal_update,
                 )
@@ -496,8 +505,10 @@ class ActivityService:
         # Si no hubo llamada a Calendar para actualizar, obtener estado actual
         if updated_calendar_event is None:
             try:
-                updated_calendar_event = self.calendar_service.get_event(activity_id)
-            except RuntimeError, ValueError, OSError:
+                updated_calendar_event = await asyncio.to_thread(
+                    self.calendar_service.get_event, activity_id
+                )
+            except (RuntimeError, ValueError, OSError) as _exc:
                 pass
 
         response = _build_activity_response(updated_activity, updated_calendar_event)
@@ -561,7 +572,9 @@ class ActivityService:
             try:
                 event = None
                 try:
-                    event = self.calendar_service.get_event(activity_id)
+                    event = await asyncio.to_thread(
+                        self.calendar_service.get_event, activity_id
+                    )
                 except Exception as exc:  # noqa: BLE001  # Cualquier fallo de Calendar (DNS, token) usa el respaldo; el correo se envía igual
                     logger.warning(
                         f"No se pudo leer el evento {activity_id} para la notificación: {exc}"
@@ -578,7 +591,7 @@ class ActivityService:
 
         # 2. Intentar eliminar en Google Calendar (no bloqueante si ya fue borrado)
         try:
-            self.calendar_service.delete_event(activity_id)
+            await asyncio.to_thread(self.calendar_service.delete_event, activity_id)
         except (RuntimeError, ValueError, OSError) as exc:
             logger.warning(
                 f"Aviso: no se pudo eliminar el evento {activity_id} de Google Calendar (puede ya haber sido removido): {exc}"

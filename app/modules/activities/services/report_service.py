@@ -1,5 +1,6 @@
 """Servicio de negocio para la consolidación, previsualización, exportación de reportes y KPIs."""
 
+import asyncio
 import io
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -361,14 +362,16 @@ class ReportService:
             filename = f"planilla_pagos_detalle_{year}_{month:02d}.xlsx"
 
         if template_path.exists():
-            buffer = ExcelGenerator.generate_from_template(
+            buffer = await asyncio.to_thread(
+                ExcelGenerator.generate_from_template,
                 template_path=template_path,
                 rows=rows,
                 start_row=2,
             )
         else:
             sheet_title = f"{export_type.value.upper()}_{year}_{month:02d}"
-            buffer = ExcelGenerator.generate_tabular_sheet(
+            buffer = await asyncio.to_thread(
+                ExcelGenerator.generate_tabular_sheet,
                 headers=headers,
                 rows=rows,
                 sheet_title=sheet_title,
