@@ -6,7 +6,7 @@ mediante SQLAlchemy asíncrono, aislando la capa de servicios de los detalles de
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,6 +16,7 @@ from app.modules.activities.models.activity_model import (
     ActivityStatus,
     ActivityType,
 )
+from app.shared.time_utils import SANTIAGO_TZ, ensure_santiago
 
 
 class ActivityRepository:
@@ -53,8 +54,13 @@ class ActivityRepository:
         activity_type: ActivityType | None = None,
         activity_status: ActivityStatus | None = None,
         id_coordinator: int | None = None,
+        now: datetime | None = None,
     ) -> list[Activity]:
         """Consulta actividades con filtros opcionales de fechas, tipo, estado y coordinador.
+
+        Aplica consulta inteligente de estado: actividades programadas cuya fecha de término
+        haya expirado son inferidas como 'finalizada', mientras que el filtro 'programada'
+        excluye aquellas cuyo término ya ocurrió.
 
         Args:
             time_min (datetime | None): Fecha y hora mínima de inicio.
@@ -62,6 +68,7 @@ class ActivityRepository:
             activity_type (ActivityType | None): Tipo de actividad a filtrar.
             activity_status (ActivityStatus | None): Estado de la actividad a filtrar.
             id_coordinator (int | None): ID del coordinador responsable a filtrar.
+            now (datetime | None): Marca temporal de referencia (por defecto hora actual en Santiago).
 
         Returns:
             list[Activity]: Lista de actividades que cumplen los filtros, ordenadas por inicio asc.
@@ -77,13 +84,63 @@ class ActivityRepository:
         if activity_type is not None:
             stmt = stmt.where(Activity.activity_type == activity_type)
         if activity_status is not None:
-            stmt = stmt.where(Activity.activity_status == activity_status)
+            ref_now = (
+                ensure_santiago(now) if now is not None else datetime.now(SANTIAGO_TZ)
+            )
+            if activity_status == ActivityStatus.FINISHED:
+                stmt = stmt.where(
+                    or_(
+                        Activity.activity_status == ActivityStatus.FINISHED,
+                        and_(
+                            Activity.activity_status != ActivityStatus.CANCELLED,
+                            Activity.activity_end_datetime <= ref_now,
+                        ),
+                    )
+                )
+            elif activity_status == ActivityStatus.SCHEDULED:
+                stmt = stmt.where(
+                    and_(
+                        Activity.activity_status == ActivityStatus.SCHEDULED,
+                        Activity.activity_end_datetime > ref_now,
+                    )
+                )
+            elif activity_status == ActivityStatus.CANCELLED:
+                stmt = stmt.where(Activity.activity_status == ActivityStatus.CANCELLED)
+            else:
+                stmt = stmt.where(Activity.activity_status == activity_status)
         if id_coordinator is not None:
             stmt = stmt.where(Activity.activity_id_coordinator == id_coordinator)
 
         stmt = stmt.order_by(Activity.activity_start_datetime.asc())
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
+
+    async def update_expired_activities_status(
+        self, now: datetime | None = None
+    ) -> int:
+        """Actualiza masivamente a 'finalizada' todas las actividades vencidas con estado 'programada'.
+
+        Args:
+            now (datetime | None): Marca de tiempo de corte. Si es None, usa datetime.now(SANTIAGO_TZ).
+
+        Returns:
+            int: Número de actividades cuyo estado fue modificado.
+        """
+        ref_now = ensure_santiago(now) if now is not None else datetime.now(SANTIAGO_TZ)
+
+        stmt = (
+            update(Activity)
+            .where(
+                and_(
+                    Activity.activity_status == ActivityStatus.SCHEDULED,
+                    Activity.activity_end_datetime <= ref_now,
+                )
+            )
+            .values(activity_status=ActivityStatus.FINISHED)
+        )
+        result = await self.db.execute(stmt)
+        await self.db.commit()
+        return int(result.rowcount or 0)
 
     async def create(self, activity: Activity) -> Activity:
         """Persiste una nueva fila de actividad en la base de datos.
