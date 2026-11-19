@@ -25,6 +25,7 @@ from app.shared.calendar.services.calendar_service import (
     CalendarEventNotFoundError,
     CalendarService,
 )
+from app.shared.time_utils import SANTIAGO_TZ, ensure_santiago
 
 
 async def resolve_coordinator_by_email(db: AsyncSession, email: str | None) -> int:
@@ -77,16 +78,18 @@ async def resolve_coordinator_by_email(db: AsyncSession, email: str | None) -> i
 def parse_event_datetime(date_dict: dict[str, Any]) -> datetime:
     """Convierte un objeto de fecha/hora de Google Calendar a un objeto datetime nativo.
 
+    Garantiza que el valor retornado siempre sea timezone-aware en la zona de Santiago.
+
     Args:
         date_dict (dict[str, Any]): Diccionario con clave 'dateTime' o 'date'.
 
     Returns:
-        datetime: Objeto datetime normalizado.
+        datetime: Objeto datetime normalizado con zona horaria.
     """
     date_str = date_dict.get("dateTime") or date_dict.get("date")
     if not date_str:
-        return datetime.now()
-    return datetime.fromisoformat(date_str)
+        return datetime.now(SANTIAGO_TZ)
+    return ensure_santiago(datetime.fromisoformat(date_str))
 
 
 async def _handle_cancelled_event(

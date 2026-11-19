@@ -7,6 +7,7 @@ asignación de asistentes y actualización parcial de atributos en CalendarEvent
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
@@ -45,3 +46,31 @@ def test_calendar_schema_update() -> None:
     assert update.summary == "Nombre Modificado"
     assert update.location == "Nueva Ubicación"
     assert update.description is None
+
+
+def test_calendar_event_base_rejects_end_before_start() -> None:
+    """Valida que CalendarEventCreate lance ValidationError si end_time es anterior a start_time."""
+    now = datetime.now(UTC)
+    with pytest.raises(ValidationError) as exc_info:
+        CalendarEventCreate(
+            summary="Evento Invalido",
+            start_time=now + timedelta(hours=2),
+            end_time=now + timedelta(hours=1),
+        )
+    assert "La fecha/hora de término debe ser estrictamente posterior" in str(
+        exc_info.value
+    )
+
+
+def test_calendar_event_base_rejects_equal_start_and_end() -> None:
+    """Valida que CalendarEventCreate lance ValidationError si end_time es igual a start_time."""
+    now = datetime.now(UTC)
+    with pytest.raises(ValidationError) as exc_info:
+        CalendarEventCreate(
+            summary="Evento Duración Cero",
+            start_time=now,
+            end_time=now,
+        )
+    assert "La fecha/hora de término debe ser estrictamente posterior" in str(
+        exc_info.value
+    )

@@ -3,8 +3,11 @@ Define los contratos de entrada y salida para eventos de actividades programadas
 """
 
 from datetime import datetime
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+
+from app.shared.time_utils import ensure_santiago
 
 
 class CalendarEventBase(BaseModel):
@@ -46,6 +49,17 @@ class CalendarEventBase(BaseModel):
         default="America/Santiago",
         description="Zona horaria del evento.",
     )
+
+    @model_validator(mode="after")
+    def validate_date_range(self) -> Self:
+        """Valida que la fecha y hora de término sea estrictamente posterior a la de inicio."""
+        start = ensure_santiago(self.start_time)
+        end = ensure_santiago(self.end_time)
+        if end <= start:
+            raise ValueError(
+                "La fecha/hora de término debe ser estrictamente posterior a la fecha/hora de inicio."
+            )
+        return self
 
 
 class CalendarEventCreate(CalendarEventBase):

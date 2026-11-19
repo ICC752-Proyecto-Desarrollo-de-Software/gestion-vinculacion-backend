@@ -24,6 +24,7 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventUpdate,
     CalendarWatchResponse,
 )
+from app.shared.time_utils import SANTIAGO_TZ, ensure_santiago
 
 CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar",
@@ -236,11 +237,14 @@ class CalendarService:
         return calendar_id or settings.GOOGLE_CALENDAR_ID or "primary"
 
     def _parse_event_datetime(self, date_dict: dict[str, Any]) -> datetime:
-        """Convierte una estructura de fecha/hora de Google Calendar a un objeto datetime."""
+        """Convierte una estructura de fecha/hora de Google Calendar a un objeto datetime.
+
+        Garantiza que el valor retornado siempre sea timezone-aware en la zona de Santiago.
+        """
         date_str = date_dict.get("dateTime") or date_dict.get("date")
         if not date_str:
-            return datetime.now()
-        return datetime.fromisoformat(date_str)
+            return datetime.now(SANTIAGO_TZ)
+        return ensure_santiago(datetime.fromisoformat(date_str))
 
     def _format_event_response(
         self, raw_event: dict[str, Any]

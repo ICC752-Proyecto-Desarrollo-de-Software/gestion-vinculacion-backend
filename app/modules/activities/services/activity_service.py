@@ -45,6 +45,7 @@ from app.shared.notifications.schemas.notification_schema import (
     RecipientInfo,
 )
 from app.shared.notifications.services.notification_service import NotificationService
+from app.shared.time_utils import ensure_santiago
 
 # Contrato que define `activities` para obtener los laborantes de una actividad;
 # lo implementa `application_call` y se inyecta desde la capa de ensamblaje.
@@ -466,6 +467,23 @@ class ActivityService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"La actividad con identificador '{activity_id}' no existe.",
             )
+
+        if data.start_datetime is not None or data.end_datetime is not None:
+            effective_start = (
+                data.start_datetime
+                if data.start_datetime is not None
+                else activity.activity_start_datetime
+            )
+            effective_end = (
+                data.end_datetime
+                if data.end_datetime is not None
+                else activity.activity_end_datetime
+            )
+            if ensure_santiago(effective_end) <= ensure_santiago(effective_start):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="La fecha/hora de término debe ser estrictamente posterior a la fecha/hora de inicio.",
+                )
 
         # 1. Actualizar en Google Calendar si hay campos visuales/temporales enviados
         updated_calendar_event = None
