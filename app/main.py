@@ -8,6 +8,9 @@ from app import models  # noqa: F401  # registra todos los modelos ORM en Base.m
 from app.api.router import api_router
 from app.auth.services.auth_service import initialize_firebase
 from app.core.config import settings
+from app.modules.activities.services.activity_status_scheduler import (
+    activity_status_scheduler,
+)
 from app.shared.calendar.services.calendar_service import get_calendar_service
 from app.shared.calendar.services.calendar_watch_scheduler import (
     calendar_watch_scheduler,
@@ -20,10 +23,12 @@ async def lifespan(app: FastAPI):
     initialize_firebase()
     # Iniciar la suscripción automática a Google Calendar si la variable GOOGLE_CALENDAR_WEBHOOK_URL está configurada
     await calendar_watch_scheduler.start(get_calendar_service())
+    await activity_status_scheduler.start()
     try:
         yield
     finally:
         # Detener suscripciones activas al apagar el servidor
+        await activity_status_scheduler.stop()
         await calendar_watch_scheduler.stop()
 
 
