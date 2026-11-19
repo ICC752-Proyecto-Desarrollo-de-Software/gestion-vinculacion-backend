@@ -17,7 +17,11 @@ from app.modules.activities.models.activity_model import (
 )
 from app.modules.activities.schemas.activity_schema import ActivityCreate
 from app.modules.activities.services.activity_service import ActivityService
-from app.shared.calendar.schemas.calendar_schema import CalendarEventResponse
+from app.shared.calendar.schemas.calendar_schema import (
+    CalendarEventListResponse,
+    CalendarEventResponse,
+)
+from app.shared.calendar.services.calendar_service import CalendarEventNotFoundError
 
 
 @pytest.fixture
@@ -104,3 +108,189 @@ async def test_activity_service_create_activity_success(
     assert response.activity_hourly_payment == 30000
     assert response.id_coordinator == 1
     mock_calendar_service.create_event.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_activity_service_list_activities_with_cancelled_events() -> None:
+    """Valida que list_activities consulte con show_deleted=True y transicione a CANCELLED enriqueciendo con metadata."""
+    mock_db = AsyncMock()
+    mock_calendar_service = MagicMock()
+    now = datetime.now(UTC)
+
+    act_scheduled = Activity(
+        id_activity="evt-canc-1",
+        activity_start_datetime=now + timedelta(days=1),
+        activity_end_datetime=now + timedelta(days=1, hours=2),
+        activity_type=ActivityType.VOCATIONAL_WORKSHOP,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=25000,
+        activity_id_coordinator=1,
+    )
+
+    mock_calendar_service.list_events.return_value = CalendarEventListResponse(
+        items=[
+            CalendarEventResponse(
+                id="evt-canc-1",
+                summary="Taller Cancelado en Calendar",
+                description="Descripción preservada en papelera",
+                location="Sala 101",
+                start_time=now + timedelta(days=1),
+                end_time=now + timedelta(days=1, hours=2),
+                status="cancelled",
+            )
+        ],
+        total_count=1,
+    )
+
+    service = ActivityService(mock_db, mock_calendar_service)
+
+    async def fake_update_status(act: Activity, new_status: ActivityStatus) -> Activity:
+        act.activity_status = new_status
+        return act
+
+    with (
+        patch.object(
+            service.repository, "list_activities", return_value=[act_scheduled]
+        ),
+        patch.object(
+            service.repository, "update_status", side_effect=fake_update_status
+        ) as mock_update,
+    ):
+        result = await service.list_activities()
+
+    mock_calendar_service.list_events.assert_called_once()
+    _, kwargs = mock_calendar_service.list_events.call_args
+    assert kwargs.get("show_deleted") is True
+    mock_update.assert_awaited_once_with(act_scheduled, ActivityStatus.CANCELLED)
+
+    assert result.total_count == 1
+    item = result.items[0]
+    assert item.id_activity == "evt-canc-1"
+    assert item.title == "Taller Cancelado en Calendar"
+    assert item.description == "Descripción preservada en papelera"
+    assert item.location == "Sala 101"
+    assert item.activity_status == ActivityStatus.CANCELLED
+
+
+@pytest.mark.anyio
+async def test_activity_service_get_activity_transitions_to_cancelled_on_cancelled_event() -> (
+    None
+):
+    """Valida que get_activity transicione a CANCELLED si el evento en Calendar tiene status cancelled."""
+    mock_db = AsyncMock()
+    mock_calendar_service = MagicMock()
+    now = datetime.now(UTC)
+
+    act_scheduled = Activity(
+        id_activity="evt-canc-2",
+        activity_start_datetime=now + timedelta(days=2),
+        activity_end_datetime=now + timedelta(days=2, hours=2),
+        activity_type=ActivityType.FAIR,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    mock_calendar_service.get_event.return_value = CalendarEventResponse(
+        id="evt-canc-2",
+        summary="Feria Cancelada",
+        description="Feria vocacional",
+        location="Gimnasio",
+        start_time=now + timedelta(days=2),
+        end_time=now + timedelta(days=2, hours=2),
+        status="cancelled",
+    )
+
+    service = ActivityService(mock_db, mock_calendar_service)
+
+    async def fake_update_status(act: Activity, new_status: ActivityStatus) -> Activity:
+        act.activity_status = new_status
+        return act
+
+    with (
+        patch.object(service.repository, "get_by_id", return_value=act_scheduled),
+        patch.object(
+            service.repository, "update_status", side_effect=fake_update_status
+        ) as mock_update,
+    ):
+        result = await service.get_activity("evt-canc-2")
+
+    mock_update.assert_awaited_once_with(act_scheduled, ActivityStatus.CANCELLED)
+    assert result.activity_status == ActivityStatus.CANCELLED
+    assert result.title == "Feria Cancelada"
+
+
+@pytest.mark.anyio
+async def test_activity_service_get_activity_transitions_to_cancelled_on_not_found_404() -> (
+    None
+):
+    """Valida que get_activity transicione a CANCELLED si Calendar retorna 404 (CalendarEventNotFoundError)."""
+    mock_db = AsyncMock()
+    mock_calendar_service = MagicMock()
+    now = datetime.now(UTC)
+
+    act_scheduled = Activity(
+        id_activity="evt-404",
+        activity_start_datetime=now + timedelta(days=3),
+        activity_end_datetime=now + timedelta(days=3, hours=2),
+        activity_type=ActivityType.FAIR,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    mock_calendar_service.get_event.side_effect = CalendarEventNotFoundError(
+        "Evento evt-404 no encontrado en Google Calendar."
+    )
+
+    service = ActivityService(mock_db, mock_calendar_service)
+
+    async def fake_update_status(act: Activity, new_status: ActivityStatus) -> Activity:
+        act.activity_status = new_status
+        return act
+
+    with (
+        patch.object(service.repository, "get_by_id", return_value=act_scheduled),
+        patch.object(
+            service.repository, "update_status", side_effect=fake_update_status
+        ) as mock_update,
+    ):
+        result = await service.get_activity("evt-404")
+
+    mock_update.assert_awaited_once_with(act_scheduled, ActivityStatus.CANCELLED)
+    assert result.activity_status == ActivityStatus.CANCELLED
+
+
+@pytest.mark.anyio
+async def test_activity_service_get_activity_preserves_status_on_transient_error() -> (
+    None
+):
+    """Valida que get_activity NO modifique el estado ante fallos de red o errores HTTP transitorios (502/503)."""
+    mock_db = AsyncMock()
+    mock_calendar_service = MagicMock()
+    now = datetime.now(UTC)
+
+    act_scheduled = Activity(
+        id_activity="evt-transient",
+        activity_start_datetime=now + timedelta(days=4),
+        activity_end_datetime=now + timedelta(days=4, hours=2),
+        activity_type=ActivityType.FAIR,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    mock_calendar_service.get_event.side_effect = RuntimeError(
+        "503 Service Unavailable"
+    )
+
+    service = ActivityService(mock_db, mock_calendar_service)
+
+    with (
+        patch.object(service.repository, "get_by_id", return_value=act_scheduled),
+        patch.object(service.repository, "update_status") as mock_update,
+    ):
+        result = await service.get_activity("evt-transient")
+
+    mock_update.assert_not_called()
+    assert result.activity_status == ActivityStatus.SCHEDULED

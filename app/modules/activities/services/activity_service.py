@@ -33,7 +33,10 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventResponse,
     CalendarEventUpdate,
 )
-from app.shared.calendar.services.calendar_service import CalendarService
+from app.shared.calendar.services.calendar_service import (
+    CalendarEventNotFoundError,
+    CalendarService,
+)
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
     ActivityInfo,
@@ -362,6 +365,21 @@ class ActivityService:
         calendar_event = None
         try:
             calendar_event = self.calendar_service.get_event(activity_id)
+            if (
+                activity.activity_status == ActivityStatus.SCHEDULED
+                and calendar_event.status == "cancelled"
+            ):
+                activity = await self.repository.update_status(
+                    activity, ActivityStatus.CANCELLED
+                )
+        except CalendarEventNotFoundError as exc:
+            logger.warning(
+                f"Evento {activity_id} no encontrado en Google Calendar (404), cancelando actividad: {exc}"
+            )
+            if activity.activity_status == ActivityStatus.SCHEDULED:
+                activity = await self.repository.update_status(
+                    activity, ActivityStatus.CANCELLED
+                )
         except (RuntimeError, ValueError, OSError) as exc:
             logger.warning(
                 f"No se pudo recuperar metadata visual de Calendar para actividad {activity_id}: {exc}"
@@ -404,6 +422,7 @@ class ActivityService:
                 time_min=time_min,
                 time_max=time_max,
                 max_results=250,
+                show_deleted=True,
             )
             calendar_events_map = {e.id: e for e in cal_res.items}
         except (RuntimeError, ValueError, OSError) as exc:
@@ -411,10 +430,17 @@ class ActivityService:
                 f"No se pudieron cargar eventos en lote desde Google Calendar: {exc}"
             )
 
-        items = [
-            _build_activity_response(act, calendar_events_map.get(act.id_activity))
-            for act in activities
-        ]
+        items = []
+        for act in activities:
+            cal_event = calendar_events_map.get(act.id_activity)
+            if (
+                act.activity_status == ActivityStatus.SCHEDULED
+                and cal_event is not None
+                and cal_event.status == "cancelled"
+            ):
+                act = await self.repository.update_status(act, ActivityStatus.CANCELLED)
+            items.append(_build_activity_response(act, cal_event))
+
         return ActivityListResponse(items=items, total_count=len(items))
 
     async def update_activity(
