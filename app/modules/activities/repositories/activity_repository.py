@@ -217,4 +217,4 @@ class ActivityRepository:
         )
         result = await self.db.execute(stmt)
         await self.db.commit()
-        return int(result.rowcount or len(activity_ids))
+        return int(result.rowcount or 0)

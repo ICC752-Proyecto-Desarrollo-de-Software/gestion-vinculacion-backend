@@ -148,6 +148,28 @@ async def test_update_expired_activities_status_execution() -> None:
     assert "activities.activity_end_datetime <=" in where_str
 
 
+@pytest.mark.anyio
+async def test_update_activities_status_batch_zero_rowcount() -> None:
+    """Valida que update_activities_status_batch retorne 0 si rowcount es 0 o lista vacía."""
+    mock_db = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.rowcount = 0
+    mock_db.execute.return_value = mock_result
+
+    repo = ActivityRepository(mock_db)
+    affected = await repo.update_activities_status_batch(
+        ["evt-none"], ActivityStatus.CANCELLED
+    )
+    assert affected == 0
+
+    mock_db.reset_mock()
+    affected_empty = await repo.update_activities_status_batch(
+        [], ActivityStatus.CANCELLED
+    )
+    assert affected_empty == 0
+    mock_db.execute.assert_not_called()
+
+
 def test_status_predicate_inferred_scheduled_and_finished() -> None:
     """Valida predicados en memoria para estados SCHEDULED y FINISHED."""
     now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=SANTIAGO_TZ)

@@ -15,7 +15,10 @@ from app.modules.activities.models.activity_model import (
     ActivityStatus,
     ActivityType,
 )
-from app.modules.activities.schemas.activity_schema import ActivityCreate
+from app.modules.activities.schemas.activity_schema import (
+    ActivityCreate,
+    ActivityUpdate,
+)
 from app.modules.activities.services.activity_service import ActivityService
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventListResponse,
@@ -297,3 +300,87 @@ async def test_activity_service_get_activity_preserves_status_on_transient_error
 
     mock_update.assert_not_called()
     assert result.activity_status == ActivityStatus.SCHEDULED
+
+
+@pytest.mark.anyio
+async def test_activity_service_update_activity_reschedules_finished_to_scheduled() -> (
+    None
+):
+    """Valida que actualizar una actividad FINISHED con fechas futuras la reactive a SCHEDULED."""
+    mock_db, mock_cal = AsyncMock(), MagicMock()
+    now = datetime.now(UTC)
+    act_finished = Activity(
+        id_activity="evt-resched",
+        activity_start_datetime=now - timedelta(days=2),
+        activity_end_datetime=now - timedelta(days=1),
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.FINISHED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    update_dto = ActivityUpdate(
+        start_datetime=now + timedelta(days=5),
+        end_datetime=now + timedelta(days=5, hours=2),
+    )
+
+    mock_cal.update_event.return_value = CalendarEventResponse(
+        id="evt-resched",
+        summary="Charla Reprogramada",
+        start_time=update_dto.start_datetime,
+        end_time=update_dto.end_datetime,
+        status="confirmed",
+    )
+
+    service = ActivityService(mock_db, mock_cal)
+    with (
+        patch.object(service.repository, "get_by_id", return_value=act_finished),
+        patch.object(service.repository, "update", side_effect=lambda a: a),
+    ):
+        result = await service.update_activity("evt-resched", update_dto)
+
+    assert result.activity_status == ActivityStatus.SCHEDULED
+    assert act_finished.activity_status == ActivityStatus.SCHEDULED
+
+
+@pytest.mark.anyio
+async def test_activity_service_get_activity_transitions_finished_to_cancelled() -> (
+    None
+):
+    """Valida que get_activity cancele una actividad persistida como FINISHED si Calendar reporta cancelled."""
+    mock_db, mock_cal = AsyncMock(), MagicMock()
+    now = datetime.now(UTC)
+    act_finished = Activity(
+        id_activity="evt-fin-to-canc",
+        activity_start_datetime=now - timedelta(days=5),
+        activity_end_datetime=now - timedelta(days=4),
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.FINISHED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    mock_cal.get_event.return_value = CalendarEventResponse(
+        id="evt-fin-to-canc",
+        summary="Evento Cancelado a posteriori",
+        start_time=act_finished.activity_start_datetime,
+        end_time=act_finished.activity_end_datetime,
+        status="cancelled",
+    )
+
+    service = ActivityService(mock_db, mock_cal)
+
+    async def fake_update_status(act: Activity, new_status: ActivityStatus) -> Activity:
+        act.activity_status = new_status
+        return act
+
+    with (
+        patch.object(service.repository, "get_by_id", return_value=act_finished),
+        patch.object(
+            service.repository, "update_status", side_effect=fake_update_status
+        ) as mock_update,
+    ):
+        result = await service.get_activity("evt-fin-to-canc")
+
+    mock_update.assert_awaited_once_with(act_finished, ActivityStatus.CANCELLED)
+    assert result.activity_status == ActivityStatus.CANCELLED

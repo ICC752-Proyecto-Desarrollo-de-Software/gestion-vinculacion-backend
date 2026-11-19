@@ -118,12 +118,7 @@ def _build_calendar_update_dto(data: ActivityUpdate) -> CalendarEventUpdate:
 
 
 def _apply_updates_to_orm(activity: Activity, data: ActivityUpdate) -> None:
-    """Aplica las modificaciones escalares a la entidad ORM Activity.
-
-    Args:
-        activity (Activity): Instancia ORM a modificar.
-        data (ActivityUpdate): Payload con los valores nuevos.
-    """
+    """Aplica las modificaciones escalares a la entidad ORM Activity."""
     if data.start_datetime is not None:
         activity.activity_start_datetime = data.start_datetime
     if data.end_datetime is not None:
@@ -133,23 +128,17 @@ def _apply_updates_to_orm(activity: Activity, data: ActivityUpdate) -> None:
     if data.activity_hourly_payment is not None:
         activity.activity_hourly_payment = data.activity_hourly_payment
 
+    end_dt = activity.activity_end_datetime
+    now = datetime.now(end_dt.tzinfo) if end_dt.tzinfo else datetime.now()
+    if activity.activity_status == ActivityStatus.FINISHED and end_dt > now:
+        activity.activity_status = ActivityStatus.SCHEDULED
+
 
 def _compute_effective_status(
     stored_status: ActivityStatus,
     end_datetime: datetime,
 ) -> ActivityStatus:
-    """Calcula el estado efectivo de la actividad considerando su fecha de término.
-
-    Si la actividad está programada pero ya expiró en el tiempo (now >= end_datetime),
-    su estado transiciona automáticamente a finalizada. Si está cancelada, preserva dicho estado.
-
-    Args:
-        stored_status (ActivityStatus): Estado registrado en PostgreSQL.
-        end_datetime (datetime): Fecha y hora de término de la actividad.
-
-    Returns:
-        ActivityStatus: Estado efectivo {programada, finalizada, cancelada}.
-    """
+    """Calcula el estado efectivo de la actividad considerando su fecha de término."""
     if stored_status == ActivityStatus.CANCELLED:
         return ActivityStatus.CANCELLED
 
@@ -157,7 +146,7 @@ def _compute_effective_status(
     if now >= end_datetime:
         return ActivityStatus.FINISHED
 
-    return stored_status
+    return ActivityStatus.SCHEDULED
 
 
 def _build_activity_response(
@@ -356,7 +345,7 @@ class ActivityService:
         try:
             calendar_event = self.calendar_service.get_event(activity_id)
             if (
-                activity.activity_status == ActivityStatus.SCHEDULED
+                activity.activity_status != ActivityStatus.CANCELLED
                 and calendar_event.status == "cancelled"
             ):
                 activity = await self.repository.update_status(
@@ -366,7 +355,7 @@ class ActivityService:
             logger.warning(
                 f"Evento {activity_id} no encontrado en Google Calendar (404), cancelando actividad: {exc}"
             )
-            if activity.activity_status == ActivityStatus.SCHEDULED:
+            if activity.activity_status != ActivityStatus.CANCELLED:
                 activity = await self.repository.update_status(
                     activity, ActivityStatus.CANCELLED
                 )
@@ -418,7 +407,7 @@ class ActivityService:
         cancelled_to_sync = [
             act.id_activity
             for act in activities
-            if act.activity_status == ActivityStatus.SCHEDULED
+            if act.activity_status != ActivityStatus.CANCELLED
             and (ev := calendar_events_map.get(act.id_activity)) is not None
             and ev.status == "cancelled"
         ]
