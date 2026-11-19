@@ -13,6 +13,7 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventUpdate,
 )
 from app.shared.calendar.services.calendar_service import (
+    CalendarEventNotFoundError,
     CalendarService,
     get_calendar_service,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "CalendarEventBase",
     "CalendarEventCreate",
     "CalendarEventListResponse",
+    "CalendarEventNotFoundError",
     "CalendarEventResponse",
     "CalendarEventUpdate",
     "CalendarService",

@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+from googleapiclient.errors import HttpError
+from httplib2 import Response
 
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
@@ -15,7 +17,10 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventResponse,
     CalendarEventUpdate,
 )
-from app.shared.calendar.services.calendar_service import CalendarService
+from app.shared.calendar.services.calendar_service import (
+    CalendarEventNotFoundError,
+    CalendarService,
+)
 
 
 @pytest.fixture
@@ -184,3 +189,58 @@ def test_service_delete_event_call() -> None:
         eventId="evt-to-delete-123",
         sendUpdates="all",
     )
+
+
+def test_service_list_events_incremental_sends_show_deleted() -> None:
+    """Valida que list_events_incremental admita y envíe showDeleted=True a Google Calendar API."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+
+    mock_events.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "id": "evt-cancelled-123",
+                "status": "cancelled",
+            }
+        ],
+        "nextSyncToken": "next-sync-token-xyz",
+    }
+
+    with patch.object(service, "get_client", return_value=mock_client):
+        items, next_token = service.list_events_incremental(
+            sync_token="test-token",
+            calendar_id="primary",
+            show_deleted=True,
+        )
+
+    assert len(items) == 1
+    assert items[0]["id"] == "evt-cancelled-123"
+    assert next_token == "next-sync-token-xyz"
+    mock_events.list.assert_called_once_with(
+        calendarId="primary",
+        singleEvents=True,
+        showDeleted=True,
+        syncToken="test-token",
+    )
+
+
+def test_service_get_event_404_raises_calendar_event_not_found_error() -> None:
+    """Valida que get_event lance CalendarEventNotFoundError ante código HTTP 404."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+
+    resp = Response({"status": 404, "reason": "Not Found"})
+    mock_events.get.return_value.execute.side_effect = HttpError(resp, b"Not Found")
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(
+            CalendarEventNotFoundError,
+            match="Evento evt-missing-404 no encontrado en Google Calendar",
+        ),
+    ):
+        service.get_event("evt-missing-404", calendar_id="primary")

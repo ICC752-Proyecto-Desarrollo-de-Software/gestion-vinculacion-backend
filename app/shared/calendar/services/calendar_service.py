@@ -37,6 +37,10 @@ ATTENDEES_NOTE_PREFIX = "Participantes convocados:"
 NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
 
 
+class CalendarEventNotFoundError(RuntimeError):
+    """Excepción tipada cuando un evento de Google Calendar no existe (HTTP 404)."""
+
+
 def _is_domain_delegation_error(exc: HttpError) -> bool:
     """Evalúa si un error HTTP corresponde a la falta de Domain-Wide Delegation para invitar participantes.
 
@@ -354,6 +358,18 @@ class CalendarService:
             )
             return self._format_event_response(raw_event)
         except HttpError as exc:
+            status_code = (
+                getattr(exc.resp, "status", None)
+                if hasattr(exc, "resp")
+                else getattr(exc, "status_code", None)
+            )
+            if status_code == 404 or str(status_code) == "404":
+                logger.warning(
+                    f"Evento {event_id} no encontrado en Google Calendar (404)."
+                )
+                raise CalendarEventNotFoundError(
+                    f"Evento {event_id} no encontrado en Google Calendar."
+                ) from exc
             logger.error(f"Error al obtener el evento {event_id}: {exc}")
             raise RuntimeError(
                 f"Error al obtener evento de calendario: {exc.reason}"
@@ -611,12 +627,14 @@ class CalendarService:
         self,
         sync_token: str | None = None,
         calendar_id: str | None = None,
+        show_deleted: bool = True,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Consulta eventos modificados incrementalmente usando syncToken de Google Calendar.
 
         Args:
             sync_token: Token de sincronización previo (si es None, lista los eventos actuales).
             calendar_id: ID del calendario objetivo.
+            show_deleted: Indica si se deben incluir eventos cancelados o eliminados.
 
         Returns:
             tuple[list[dict[str, Any]], str | None]: Lista de diccionarios de eventos y el nextSyncToken.
@@ -629,6 +647,7 @@ class CalendarService:
         params: dict[str, Any] = {
             "calendarId": target_calendar,
             "singleEvents": True,
+            "showDeleted": show_deleted,
         }
         if sync_token:
             params["syncToken"] = sync_token
