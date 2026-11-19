@@ -38,7 +38,7 @@ NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
 
 
 class CalendarEventNotFoundError(RuntimeError):
-    """Excepción tipada cuando un evento de Google Calendar no existe (HTTP 404)."""
+    """Excepción lanzada cuando un evento no existe en Google Calendar (HTTP 404)."""
 
 
 def _is_domain_delegation_error(exc: HttpError) -> bool:
@@ -288,27 +288,20 @@ class CalendarService:
         time_min: datetime | None = None,
         time_max: datetime | None = None,
         max_results: int = 50,
+        show_deleted: bool = False,
     ) -> CalendarEventListResponse:
-        """Consulta y lista los eventos agendados en Google Calendar.
-
-        Args:
-            calendar_id: ID del calendario (opcional, por defecto 'primary' o configurado).
-            time_min: Fecha/hora mínima de inicio (RFC3339).
-            time_max: Fecha/hora máxima de término (RFC3339).
-            max_results: Número máximo de resultados a retornar.
-
-        Returns:
-            CalendarEventListResponse: Lista estructurada con los eventos obtenidos.
-        """
+        """Consulta y lista los eventos agendados en Google Calendar."""
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
-
         params: dict[str, Any] = {
             "calendarId": target_calendar,
             "maxResults": max_results,
             "singleEvents": True,
-            "orderBy": "startTime",
         }
+        if show_deleted:
+            params["showDeleted"] = True
+        else:
+            params["orderBy"] = "startTime"
 
         if time_min:
             params["timeMin"] = time_min.isoformat()
@@ -322,8 +315,7 @@ class CalendarService:
             items = events_result.get("items", [])
             parsed_items = [self._format_event_response(e) for e in items]
             return CalendarEventListResponse(
-                items=parsed_items,
-                total_count=len(parsed_items),
+                items=parsed_items, total_count=len(parsed_items)
             )
         except HttpError as exc:
             logger.error(f"Error de Google Calendar API al listar eventos: {exc}")
@@ -358,12 +350,10 @@ class CalendarService:
             )
             return self._format_event_response(raw_event)
         except HttpError as exc:
-            status_code = (
-                getattr(exc.resp, "status", None)
-                if hasattr(exc, "resp")
-                else getattr(exc, "status_code", None)
-            )
-            if status_code == 404 or str(status_code) == "404":
+            status_code = getattr(exc, "status_code", None)
+            if status_code is None and hasattr(exc, "resp"):
+                status_code = getattr(exc.resp, "status", None)
+            if status_code == 404:
                 logger.warning(
                     f"Evento {event_id} no encontrado en Google Calendar (404)."
                 )
