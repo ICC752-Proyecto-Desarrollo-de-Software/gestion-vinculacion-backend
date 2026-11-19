@@ -226,3 +226,26 @@ def test_service_get_event_not_found_raises_calendar_event_not_found_error() -> 
         ),
     ):
         service.get_event("non-existent-id")
+
+
+def test_service_format_event_response_tolerates_missing_or_empty_summary() -> None:
+    """Valida que _format_event_response tolere eventos sin summary o cancelados sin fallar."""
+    service = CalendarService()
+    raw_cancelled = {
+        "id": "evt-no-summary-canc",
+        "status": "cancelled",
+        "start": {"dateTime": "2026-11-20T10:00:00Z"},
+        "end": {"dateTime": "2026-11-20T12:00:00Z"},
+    }
+    resp = service._format_event_response(raw_cancelled)
+    assert resp.summary == "(Evento cancelado)"
+    assert resp.status == "cancelled"
+
+    raw_active_untitled = {
+        "id": "evt-no-summary-act",
+        "status": "confirmed",
+        "start": {"dateTime": "2026-11-20T10:00:00Z"},
+        "end": {"dateTime": "2026-11-20T12:00:00Z"},
+    }
+    resp2 = service._format_event_response(raw_active_untitled)
+    assert resp2.summary == "(Sin título)"

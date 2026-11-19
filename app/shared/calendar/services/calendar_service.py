@@ -267,9 +267,20 @@ class CalendarService:
             or "America/Santiago"
         )
 
+        raw_summary = raw_event.get("summary")
+        summary = (
+            raw_summary.strip()
+            if isinstance(raw_summary, str) and raw_summary.strip()
+            else (
+                "(Evento cancelado)"
+                if raw_event.get("status") == "cancelled"
+                else "(Sin título)"
+            )
+        )
+
         return CalendarEventResponse(
             id=raw_event["id"],
-            summary=raw_event.get("summary", ""),
+            summary=summary,
             description=raw_event.get("description"),
             location=raw_event.get("location"),
             start_time=start_dt,

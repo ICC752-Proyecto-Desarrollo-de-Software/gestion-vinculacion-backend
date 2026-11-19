@@ -160,9 +160,14 @@ def _build_activity_response(
         coordinator_name = f"{user.user_name} {user.user_lastname}".strip()
         coordinator_email = user.user_email
 
+    has_valid_title = (
+        calendar_event
+        and calendar_event.summary
+        and calendar_event.summary not in ("(Evento cancelado)", "(Sin título)")
+    )
     title = (
         calendar_event.summary
-        if calendar_event
+        if has_valid_title and calendar_event
         else f"Actividad ({activity.activity_type.value})"
     )
     description = calendar_event.description if calendar_event else None
