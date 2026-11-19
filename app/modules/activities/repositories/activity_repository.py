@@ -195,3 +195,26 @@ class ActivityRepository:
         await self.db.commit()
         await self.db.refresh(activity)
         return activity
+
+    async def update_activities_status_batch(
+        self, activity_ids: list[str], new_status: ActivityStatus
+    ) -> int:
+        """Actualiza masivamente el estado de múltiples actividades en una sola transacción.
+
+        Args:
+            activity_ids (list[str]): Lista de identificadores de actividades a modificar.
+            new_status (ActivityStatus): Nuevo estado operativo a asignar.
+
+        Returns:
+            int: Número de actividades cuyo estado fue actualizado.
+        """
+        if not activity_ids:
+            return 0
+        stmt = (
+            update(Activity)
+            .where(Activity.id_activity.in_(activity_ids))
+            .values(activity_status=new_status)
+        )
+        result = await self.db.execute(stmt)
+        await self.db.commit()
+        return int(result.rowcount or len(activity_ids))

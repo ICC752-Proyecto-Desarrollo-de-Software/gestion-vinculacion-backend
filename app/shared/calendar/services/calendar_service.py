@@ -290,27 +290,14 @@ class CalendarService:
         max_results: int = 50,
         show_deleted: bool = False,
     ) -> CalendarEventListResponse:
-        """Consulta y lista los eventos agendados en Google Calendar.
-
-        Args:
-            calendar_id: ID del calendario (opcional, por defecto 'primary' o configurado).
-            time_min: Fecha/hora mínima de inicio (RFC3339).
-            time_max: Fecha/hora máxima de término (RFC3339).
-            max_results: Número máximo de resultados a retornar.
-            show_deleted: Si es True, incluye eventos cancelados/en papelera y omite orderBy.
-
-        Returns:
-            CalendarEventListResponse: Lista estructurada con los eventos obtenidos.
-        """
+        """Consulta y lista los eventos agendados en Google Calendar."""
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
-
         params: dict[str, Any] = {
             "calendarId": target_calendar,
             "maxResults": max_results,
             "singleEvents": True,
         }
-
         if show_deleted:
             params["showDeleted"] = True
         else:
@@ -328,8 +315,7 @@ class CalendarService:
             items = events_result.get("items", [])
             parsed_items = [self._format_event_response(e) for e in items]
             return CalendarEventListResponse(
-                items=parsed_items,
-                total_count=len(parsed_items),
+                items=parsed_items, total_count=len(parsed_items)
             )
         except HttpError as exc:
             logger.error(f"Error de Google Calendar API al listar eventos: {exc}")

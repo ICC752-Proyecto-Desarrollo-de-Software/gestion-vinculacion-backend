@@ -164,18 +164,8 @@ def _build_activity_response(
     activity: Activity,
     calendar_event: CalendarEventResponse | None = None,
 ) -> ActivityResponse:
-    """Combina los datos de la base de datos y Google Calendar en un DTO unificado.
-
-    Args:
-        activity (Activity): Fila de la actividad en PostgreSQL.
-        calendar_event (CalendarEventResponse | None): Evento recuperado de Google Calendar.
-
-    Returns:
-        ActivityResponse: Respuesta completa con datos relacionales y visuales.
-    """
-    coordinator_name = None
-    coordinator_email = None
-
+    """Combina los datos de la base de datos y Google Calendar en un DTO unificado."""
+    coordinator_name, coordinator_email = None, None
     if activity.coordinator and activity.coordinator.user:
         user = activity.coordinator.user
         coordinator_name = f"{user.user_name} {user.user_lastname}".strip()
@@ -387,6 +377,26 @@ class ActivityService:
 
         return _build_activity_response(activity, calendar_event)
 
+    def _load_calendar_events_map(
+        self,
+        time_min: datetime | None,
+        time_max: datetime | None,
+    ) -> dict[str, CalendarEventResponse]:
+        """Carga y mapea eventos de Google Calendar por identificador único."""
+        try:
+            cal_res = self.calendar_service.list_events(
+                time_min=time_min,
+                time_max=time_max,
+                max_results=250,
+                show_deleted=True,
+            )
+            return {e.id: e for e in cal_res.items}
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.warning(
+                f"No se pudieron cargar eventos en lote desde Google Calendar: {exc}"
+            )
+            return {}
+
     async def list_activities(
         self,
         time_min: datetime | None = None,
@@ -395,18 +405,7 @@ class ActivityService:
         activity_status: ActivityStatus | None = None,
         id_coordinator: int | None = None,
     ) -> ActivityListResponse:
-        """Lista actividades registradas en PostgreSQL cruzándolas con Google Calendar.
-
-        Args:
-            time_min (datetime | None): Filtro de fecha y hora mínima de inicio.
-            time_max (datetime | None): Filtro de fecha y hora máxima de término.
-            activity_type (ActivityType | None): Filtro por tipo de actividad.
-            activity_status (ActivityStatus | None): Filtro por estado.
-            id_coordinator (int | None): Filtro por coordinador responsable.
-
-        Returns:
-            ActivityListResponse: Colección de actividades encontradas.
-        """
+        """Lista actividades registradas en PostgreSQL cruzándolas con Google Calendar."""
         activities = await self.repository.list_activities(
             time_min=time_min,
             time_max=time_max,
@@ -414,33 +413,32 @@ class ActivityService:
             activity_status=activity_status,
             id_coordinator=id_coordinator,
         )
+        calendar_events_map = self._load_calendar_events_map(time_min, time_max)
 
-        # Consultar eventos de Google Calendar para enriquecer en bloque
-        calendar_events_map: dict[str, CalendarEventResponse] = {}
-        try:
-            cal_res = self.calendar_service.list_events(
-                time_min=time_min,
-                time_max=time_max,
-                max_results=250,
-                show_deleted=True,
+        cancelled_to_sync = [
+            act.id_activity
+            for act in activities
+            if act.activity_status == ActivityStatus.SCHEDULED
+            and (ev := calendar_events_map.get(act.id_activity)) is not None
+            and ev.status == "cancelled"
+        ]
+        if cancelled_to_sync:
+            await self.repository.update_activities_status_batch(
+                cancelled_to_sync, ActivityStatus.CANCELLED
             )
-            calendar_events_map = {e.id: e for e in cal_res.items}
-        except (RuntimeError, ValueError, OSError) as exc:
-            logger.warning(
-                f"No se pudieron cargar eventos en lote desde Google Calendar: {exc}"
+            cancelled_set = set(cancelled_to_sync)
+            for act in activities:
+                if act.id_activity in cancelled_set:
+                    act.activity_status = ActivityStatus.CANCELLED
+
+        items = [
+            _build_activity_response(act, calendar_events_map.get(act.id_activity))
+            for act in activities
+            if not (
+                act.activity_status == ActivityStatus.CANCELLED
+                and activity_status != ActivityStatus.CANCELLED
             )
-
-        items = []
-        for act in activities:
-            cal_event = calendar_events_map.get(act.id_activity)
-            if (
-                act.activity_status == ActivityStatus.SCHEDULED
-                and cal_event is not None
-                and cal_event.status == "cancelled"
-            ):
-                act = await self.repository.update_status(act, ActivityStatus.CANCELLED)
-            items.append(_build_activity_response(act, cal_event))
-
+        ]
         return ActivityListResponse(items=items, total_count=len(items))
 
     async def update_activity(

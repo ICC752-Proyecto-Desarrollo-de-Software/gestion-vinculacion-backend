@@ -110,27 +110,27 @@ async def test_activity_service_create_activity_success(
     mock_calendar_service.create_event.assert_called_once()
 
 
-@pytest.mark.anyio
-async def test_activity_service_list_activities_with_cancelled_events() -> None:
-    """Valida que list_activities consulte con show_deleted=True y transicione a CANCELLED enriqueciendo con metadata."""
-    mock_db = AsyncMock()
-    mock_calendar_service = MagicMock()
+def _make_dummy_activity(
+    act_id: str, status: ActivityStatus = ActivityStatus.SCHEDULED
+) -> Activity:
     now = datetime.now(UTC)
-
-    act_scheduled = Activity(
-        id_activity="evt-canc-1",
+    return Activity(
+        id_activity=act_id,
         activity_start_datetime=now + timedelta(days=1),
         activity_end_datetime=now + timedelta(days=1, hours=2),
         activity_type=ActivityType.VOCATIONAL_WORKSHOP,
-        activity_status=ActivityStatus.SCHEDULED,
+        activity_status=status,
         activity_hourly_payment=25000,
         activity_id_coordinator=1,
     )
 
-    mock_calendar_service.list_events.return_value = CalendarEventListResponse(
+
+def _make_calendar_cancelled_response(act_id: str) -> CalendarEventListResponse:
+    now = datetime.now(UTC)
+    return CalendarEventListResponse(
         items=[
             CalendarEventResponse(
-                id="evt-canc-1",
+                id=act_id,
                 summary="Taller Cancelado en Calendar",
                 description="Descripción preservada en papelera",
                 location="Sala 101",
@@ -142,34 +142,37 @@ async def test_activity_service_list_activities_with_cancelled_events() -> None:
         total_count=1,
     )
 
-    service = ActivityService(mock_db, mock_calendar_service)
 
-    async def fake_update_status(act: Activity, new_status: ActivityStatus) -> Activity:
-        act.activity_status = new_status
-        return act
+@pytest.mark.anyio
+async def test_activity_service_list_activities_syncs_cancelled_and_excludes_by_default() -> (
+    None
+):
+    """Valida que list_activities sincronice en BD eventos cancelados y los excluya si no se piden canceladas."""
+    mock_db = AsyncMock()
+    mock_cal = MagicMock()
+    act = _make_dummy_activity("evt-canc-1")
+    mock_cal.list_events.return_value = _make_calendar_cancelled_response("evt-canc-1")
+    service = ActivityService(mock_db, mock_cal)
 
     with (
+        patch.object(service.repository, "list_activities", return_value=[act]),
         patch.object(
-            service.repository, "list_activities", return_value=[act_scheduled]
-        ),
-        patch.object(
-            service.repository, "update_status", side_effect=fake_update_status
-        ) as mock_update,
+            service.repository,
+            "update_activities_status_batch",
+            new_callable=AsyncMock,
+        ) as mock_batch,
     ):
-        result = await service.list_activities()
+        result_default = await service.list_activities()
+        mock_batch.assert_awaited_once_with(["evt-canc-1"], ActivityStatus.CANCELLED)
+        assert result_default.total_count == 0
 
-    mock_calendar_service.list_events.assert_called_once()
-    _, kwargs = mock_calendar_service.list_events.call_args
-    assert kwargs.get("show_deleted") is True
-    mock_update.assert_awaited_once_with(act_scheduled, ActivityStatus.CANCELLED)
-
-    assert result.total_count == 1
-    item = result.items[0]
-    assert item.id_activity == "evt-canc-1"
-    assert item.title == "Taller Cancelado en Calendar"
-    assert item.description == "Descripción preservada en papelera"
-    assert item.location == "Sala 101"
-    assert item.activity_status == ActivityStatus.CANCELLED
+        # Si el cliente solicita explícitamente canceladas, se retorna con su metadata
+        result_cancelled = await service.list_activities(
+            activity_status=ActivityStatus.CANCELLED
+        )
+        assert result_cancelled.total_count == 1
+        assert result_cancelled.items[0].activity_status == ActivityStatus.CANCELLED
+        assert result_cancelled.items[0].title == "Taller Cancelado en Calendar"
 
 
 @pytest.mark.anyio
