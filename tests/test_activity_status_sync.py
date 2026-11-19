@@ -147,72 +147,56 @@ async def test_update_expired_activities_status_execution() -> None:
     assert "activities.activity_end_datetime <=" in where_str
 
 
-def test_status_predicate_semantic_consistency() -> None:
-    """Valida la lógica booleana del filtro inteligente frente a un conjunto de actividades en memoria."""
+def test_status_predicate_inferred_scheduled_and_finished() -> None:
+    """Valida predicados en memoria para estados SCHEDULED y FINISHED."""
     now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=SANTIAGO_TZ)
+    h1, h3 = timedelta(hours=1), timedelta(hours=3)
+    act_sch_fut = create_activity_fixture(
+        "a1", ActivityStatus.SCHEDULED, now + h1, now + h3
+    )
+    act_sch_exp = create_activity_fixture(
+        "a2", ActivityStatus.SCHEDULED, now - h3, now - h1
+    )
+    act_fin = create_activity_fixture("a3", ActivityStatus.FINISHED, now - h3, now - h1)
+    act_canc = create_activity_fixture(
+        "a4", ActivityStatus.CANCELLED, now - h3, now - h1
+    )
+    activities = [act_sch_fut, act_sch_exp, act_fin, act_canc]
 
-    act_scheduled_future = create_activity_fixture(
-        id_activity="act-1",
-        status=ActivityStatus.SCHEDULED,
-        start_dt=now + timedelta(hours=1),
-        end_dt=now + timedelta(hours=3),
-    )
-    act_scheduled_expired = create_activity_fixture(
-        id_activity="act-2",
-        status=ActivityStatus.SCHEDULED,
-        start_dt=now - timedelta(hours=4),
-        end_dt=now - timedelta(hours=1),
-    )
-    act_finished_past = create_activity_fixture(
-        id_activity="act-3",
-        status=ActivityStatus.FINISHED,
-        start_dt=now - timedelta(days=2),
-        end_dt=now - timedelta(days=1),
-    )
-    act_cancelled_past = create_activity_fixture(
-        id_activity="act-4",
-        status=ActivityStatus.CANCELLED,
-        start_dt=now - timedelta(hours=5),
-        end_dt=now - timedelta(hours=2),
-    )
-    act_cancelled_future = create_activity_fixture(
-        id_activity="act-5",
-        status=ActivityStatus.CANCELLED,
-        start_dt=now + timedelta(hours=2),
-        end_dt=now + timedelta(hours=4),
-    )
-
-    activities = [
-        act_scheduled_future,
-        act_scheduled_expired,
-        act_finished_past,
-        act_cancelled_past,
-        act_cancelled_future,
+    sch = [
+        a
+        for a in activities
+        if a.activity_status == ActivityStatus.SCHEDULED
+        and a.activity_end_datetime > now
     ]
+    assert sch == [act_sch_fut]
 
-    # Predicado SCHEDULED: (status == SCHEDULED) & (end_datetime > now)
-    scheduled_matches = [
-        act
-        for act in activities
-        if act.activity_status == ActivityStatus.SCHEDULED
-        and act.activity_end_datetime > now
-    ]
-    assert scheduled_matches == [act_scheduled_future]
-
-    # Predicado FINISHED: (status == FINISHED) | ((status != CANCELLED) & (end_datetime <= now))
-    finished_matches = [
-        act
-        for act in activities
-        if (act.activity_status == ActivityStatus.FINISHED)
+    fin = [
+        a
+        for a in activities
+        if a.activity_status == ActivityStatus.FINISHED
         or (
-            act.activity_status != ActivityStatus.CANCELLED
-            and act.activity_end_datetime <= now
+            a.activity_status != ActivityStatus.CANCELLED
+            and a.activity_end_datetime <= now
         )
     ]
-    assert finished_matches == [act_scheduled_expired, act_finished_past]
+    assert fin == [act_sch_exp, act_fin]
 
-    # Predicado CANCELLED: status == CANCELLED
-    cancelled_matches = [
-        act for act in activities if act.activity_status == ActivityStatus.CANCELLED
-    ]
-    assert cancelled_matches == [act_cancelled_past, act_cancelled_future]
+
+def test_status_predicate_cancelled_consistency() -> None:
+    """Valida que el predicado de canceladas sea estricto e inmune a marcas temporales."""
+    now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=SANTIAGO_TZ)
+    h1, h3 = timedelta(hours=1), timedelta(hours=3)
+    act_canc_past = create_activity_fixture(
+        "a1", ActivityStatus.CANCELLED, now - h3, now - h1
+    )
+    act_canc_fut = create_activity_fixture(
+        "a2", ActivityStatus.CANCELLED, now + h1, now + h3
+    )
+    act_sch_exp = create_activity_fixture(
+        "a3", ActivityStatus.SCHEDULED, now - h3, now - h1
+    )
+    activities = [act_canc_past, act_canc_fut, act_sch_exp]
+
+    cancelled = [a for a in activities if a.activity_status == ActivityStatus.CANCELLED]
+    assert cancelled == [act_canc_past, act_canc_fut]

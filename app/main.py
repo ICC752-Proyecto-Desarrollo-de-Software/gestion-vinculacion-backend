@@ -1,3 +1,4 @@
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -18,7 +19,7 @@ from app.shared.calendar.services.calendar_watch_scheduler import (
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Administrador de contexto para la vida útil de la aplicación FastAPI. Inicializa servicios y realiza limpieza al final."""
     initialize_firebase()
     # Iniciar la suscripción automática a Google Calendar si la variable GOOGLE_CALENDAR_WEBHOOK_URL está configurada

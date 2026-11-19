@@ -47,6 +47,34 @@ class ActivityRepository:
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
+    @staticmethod
+    def _build_status_clause(status: ActivityStatus, ref_now: datetime):
+        """Construye la cláusula WHERE de SQLAlchemy para el filtro semántico de estado.
+
+        Args:
+            status (ActivityStatus): Estado deseado para el filtro.
+            ref_now (datetime): Marca de tiempo de referencia en zona horaria Santiago.
+
+        Returns:
+            BinaryExpression | ColumnElement[bool]: Expresión booleana de SQLAlchemy.
+        """
+        if status == ActivityStatus.FINISHED:
+            return or_(
+                Activity.activity_status == ActivityStatus.FINISHED,
+                and_(
+                    Activity.activity_status != ActivityStatus.CANCELLED,
+                    Activity.activity_end_datetime <= ref_now,
+                ),
+            )
+        if status == ActivityStatus.SCHEDULED:
+            return and_(
+                Activity.activity_status == ActivityStatus.SCHEDULED,
+                Activity.activity_end_datetime > ref_now,
+            )
+        if status == ActivityStatus.CANCELLED:
+            return Activity.activity_status == ActivityStatus.CANCELLED
+        return Activity.activity_status == status
+
     async def list_activities(
         self,
         time_min: datetime | None = None,
@@ -87,27 +115,7 @@ class ActivityRepository:
             ref_now = (
                 ensure_santiago(now) if now is not None else datetime.now(SANTIAGO_TZ)
             )
-            if activity_status == ActivityStatus.FINISHED:
-                stmt = stmt.where(
-                    or_(
-                        Activity.activity_status == ActivityStatus.FINISHED,
-                        and_(
-                            Activity.activity_status != ActivityStatus.CANCELLED,
-                            Activity.activity_end_datetime <= ref_now,
-                        ),
-                    )
-                )
-            elif activity_status == ActivityStatus.SCHEDULED:
-                stmt = stmt.where(
-                    and_(
-                        Activity.activity_status == ActivityStatus.SCHEDULED,
-                        Activity.activity_end_datetime > ref_now,
-                    )
-                )
-            elif activity_status == ActivityStatus.CANCELLED:
-                stmt = stmt.where(Activity.activity_status == ActivityStatus.CANCELLED)
-            else:
-                stmt = stmt.where(Activity.activity_status == activity_status)
+            stmt = stmt.where(self._build_status_clause(activity_status, ref_now))
         if id_coordinator is not None:
             stmt = stmt.where(Activity.activity_id_coordinator == id_coordinator)
 
