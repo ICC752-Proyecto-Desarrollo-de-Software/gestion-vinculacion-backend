@@ -214,3 +214,4 @@ pip-selfcheck.json
 
 # Carpetas operativas del agente
 plans/
+.agents/

@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+from googleapiclient.errors import HttpError
 
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
@@ -15,7 +16,10 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventResponse,
     CalendarEventUpdate,
 )
-from app.shared.calendar.services.calendar_service import CalendarService
+from app.shared.calendar.services.calendar_service import (
+    CalendarEventNotFoundError,
+    CalendarService,
+)
 
 
 @pytest.fixture
@@ -184,3 +188,41 @@ def test_service_delete_event_call() -> None:
         eventId="evt-to-delete-123",
         sendUpdates="all",
     )
+
+
+def test_service_list_events_show_deleted() -> None:
+    """Valida que list_events con show_deleted=True omita orderBy e incluya showDeleted=True."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+    mock_events.list.return_value.execute.return_value = {"items": []}
+
+    with patch.object(service, "get_client", return_value=mock_client):
+        result = service.list_events(show_deleted=True)
+
+    assert isinstance(result, CalendarEventListResponse)
+    mock_events.list.assert_called_once()
+    _, kwargs = mock_events.list.call_args
+    assert kwargs.get("showDeleted") is True
+    assert "orderBy" not in kwargs
+
+
+def test_service_get_event_not_found_raises_calendar_event_not_found_error() -> None:
+    """Valida que get_event lance CalendarEventNotFoundError ante respuesta HTTP 404 de Google."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_events = MagicMock()
+    mock_client.events.return_value = mock_events
+
+    mock_resp = MagicMock(status=404, reason="Not Found")
+    http_error = HttpError(mock_resp, b"Event not found")
+    mock_events.get.return_value.execute.side_effect = http_error
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(
+            CalendarEventNotFoundError, match="no encontrado en Google Calendar"
+        ),
+    ):
+        service.get_event("non-existent-id")
