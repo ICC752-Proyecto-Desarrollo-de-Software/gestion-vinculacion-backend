@@ -50,6 +50,10 @@ class CalendarEventBase(BaseModel):
         description="Zona horaria del evento.",
     )
 
+
+class CalendarEventCreate(CalendarEventBase):
+    """Esquema para la creación de un nuevo evento en Google Calendar."""
+
     @model_validator(mode="after")
     def validate_date_range(self) -> Self:
         """Valida que la fecha y hora de término sea estrictamente posterior a la de inicio."""
@@ -60,10 +64,6 @@ class CalendarEventBase(BaseModel):
                 "La fecha/hora de término debe ser estrictamente posterior a la fecha/hora de inicio."
             )
         return self
-
-
-class CalendarEventCreate(CalendarEventBase):
-    """Esquema para la creación de un nuevo evento en Google Calendar."""
 
 
 class CalendarEventUpdate(BaseModel):
@@ -99,6 +99,18 @@ class CalendarEventUpdate(BaseModel):
         default=None,
         description="Zona horaria del evento.",
     )
+
+    @model_validator(mode="after")
+    def validate_date_range_if_both_present(self) -> Self:
+        """Valida coherencia temporal si se especifican tanto inicio como término."""
+        if self.start_time is not None and self.end_time is not None:
+            start = ensure_santiago(self.start_time)
+            end = ensure_santiago(self.end_time)
+            if end <= start:
+                raise ValueError(
+                    "La fecha/hora de término debe ser estrictamente posterior a la fecha/hora de inicio."
+                )
+        return self
 
 
 class CalendarEventResponse(CalendarEventBase):

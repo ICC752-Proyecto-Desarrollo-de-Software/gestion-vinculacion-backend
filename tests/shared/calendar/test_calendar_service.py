@@ -253,6 +253,20 @@ def test_service_format_event_response_tolerates_missing_or_empty_summary() -> N
     assert resp2.summary == "(Sin título)"
 
 
+def test_format_event_response_tolerates_same_start_and_end() -> None:
+    """Valida que _format_event_response no colapse si un evento de Google Calendar tiene start == end."""
+    service = CalendarService()
+    raw_same_time = {
+        "id": "evt-same-time-google",
+        "status": "confirmed",
+        "start": {"dateTime": "2026-11-20T10:00:00-03:00"},
+        "end": {"dateTime": "2026-11-20T10:00:00-03:00"},
+    }
+    resp = service._format_event_response(raw_same_time)
+    assert resp.id == "evt-same-time-google"
+    assert resp.start_time == resp.end_time
+
+
 def test_parse_event_datetime_never_returns_naive() -> None:
     """Valida que _parse_event_datetime y parse_event_datetime siempre retornen datetimes timezone-aware."""
     service = CalendarService()

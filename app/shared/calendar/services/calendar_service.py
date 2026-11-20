@@ -676,8 +676,9 @@ class CalendarService:
                 events_result = client.events().list(**params).execute()
             except HttpError as exc:
                 is_410 = (
-                    hasattr(exc, "resp") and getattr(exc.resp, "status", None) == 410
-                ) or "410" in str(exc)
+                    getattr(getattr(exc, "resp", None), "status", None) in (410, "410")
+                    or getattr(exc, "status_code", None) == 410
+                )
                 if sync_token and is_410:
                     logger.warning(
                         "Sync token invalidado o expirado (HTTP 410 Gone). Reiniciando sincronización completa..."

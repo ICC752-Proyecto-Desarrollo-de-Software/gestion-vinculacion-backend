@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
+    CalendarEventResponse,
     CalendarEventUpdate,
 )
 
@@ -70,6 +71,34 @@ def test_calendar_event_base_rejects_equal_start_and_end() -> None:
             summary="Evento Duración Cero",
             start_time=now,
             end_time=now,
+        )
+    assert "La fecha/hora de término debe ser estrictamente posterior" in str(
+        exc_info.value
+    )
+
+
+def test_calendar_event_response_tolerates_same_start_and_end() -> None:
+    """Valida que CalendarEventResponse tolere eventos externos con horas iguales sin lanzar ValidationError."""
+    now = datetime.now(UTC)
+    response = CalendarEventResponse(
+        id="evt-same-time",
+        summary="Evento Todo el Día",
+        start_time=now,
+        end_time=now,
+        attendees=[],
+    )
+    assert response.id == "evt-same-time"
+    assert response.start_time == now
+    assert response.end_time == now
+
+
+def test_calendar_event_update_rejects_inverted_range() -> None:
+    """Valida que CalendarEventUpdate rechace start_time > end_time si ambos son provistos."""
+    now = datetime.now(UTC)
+    with pytest.raises(ValidationError) as exc_info:
+        CalendarEventUpdate(
+            start_time=now + timedelta(hours=2),
+            end_time=now + timedelta(hours=1),
         )
     assert "La fecha/hora de término debe ser estrictamente posterior" in str(
         exc_info.value
