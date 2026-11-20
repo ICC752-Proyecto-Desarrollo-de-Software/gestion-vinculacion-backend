@@ -19,6 +19,7 @@ from app.modules.activities.models.activity_model import (
     ActivityType,
 )
 from app.modules.activities.repositories.activity_repository import ActivityRepository
+from app.shared.calendar.schemas.calendar_schema import CalendarEventResponse
 from app.shared.calendar.services.calendar_service import (
     CalendarEventNotFoundError,
     CalendarService,
@@ -28,6 +29,7 @@ from app.shared.calendar.services.calendar_sync_service import (
     reconcile_event_by_id,
     reconcile_single_event,
 )
+from app.shared.time_utils import ensure_santiago
 
 
 @pytest.fixture
@@ -276,3 +278,51 @@ async def test_process_notification_invokes_list_events_incremental_with_show_de
     mock_update_status.assert_called_once_with(
         existing_activity, ActivityStatus.CANCELLED
     )
+
+
+@pytest.mark.anyio
+async def test_reconcile_event_by_id_success_path_preserves_and_updates_exact_dates() -> (
+    None
+):
+    """Valida que un evento confirmado retornado por get_event actualice las fechas reales y no con datetime.now."""
+    mock_db = AsyncMock()
+    mock_calendar_service = MagicMock(spec=CalendarService)
+
+    event_start = datetime(2026, 12, 15, 14, 0, tzinfo=UTC)
+    event_end = datetime(2026, 12, 15, 16, 0, tzinfo=UTC)
+
+    mock_calendar_service.get_event.return_value = CalendarEventResponse(
+        id="cal-success-evt",
+        summary="Feria Científica Confirmada",
+        start_time=event_start,
+        end_time=event_end,
+        attendees=[],
+        status="confirmed",
+    )
+
+    old_start = datetime(2026, 10, 20, 10, 0, tzinfo=UTC)
+    old_end = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
+    existing_activity = Activity(
+        id_activity="cal-success-evt",
+        activity_start_datetime=old_start,
+        activity_end_datetime=old_end,
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_id_coordinator=1,
+    )
+
+    sync_service = CalendarSyncService(mock_db, mock_calendar_service)
+
+    with (
+        patch.object(
+            sync_service.activity_repo, "get_by_id", return_value=existing_activity
+        ),
+        patch.object(
+            sync_service.activity_repo, "update", new_callable=AsyncMock
+        ) as mock_update,
+    ):
+        await sync_service.reconcile_event_by_id("cal-success-evt")
+
+        mock_update.assert_called_once_with(existing_activity)
+        assert existing_activity.activity_start_datetime == ensure_santiago(event_start)
+        assert existing_activity.activity_end_datetime == ensure_santiago(event_end)

@@ -4,7 +4,7 @@ Maneja la recepción de eventos de Google Calendar (creados, modificados o cance
 consulta los cambios y actualiza la tabla `activities` de forma idempotente.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from googleapiclient.errors import HttpError
@@ -60,12 +60,45 @@ async def resolve_coordinator_by_email(db: AsyncSession, email: str | None) -> i
     return default_coord_id
 
 
-def parse_event_datetime(date_dict: dict[str, Any]) -> datetime:
+def parse_event_datetime(
+    date_val: dict[str, Any] | datetime | str | None,
+) -> datetime:
     """Convierte un objeto de fecha/hora de Google Calendar a datetime en Santiago."""
-    date_str = date_dict.get("dateTime") or date_dict.get("date")
-    if not date_str:
-        return datetime.now(SANTIAGO_TZ)
-    return ensure_santiago(datetime.fromisoformat(date_str))
+    if isinstance(date_val, datetime):
+        return ensure_santiago(date_val)
+    if isinstance(date_val, str) and date_val:
+        try:
+            return ensure_santiago(datetime.fromisoformat(date_val))
+        except ValueError, TypeError:
+            pass
+    if isinstance(date_val, dict):
+        date_str = date_val.get("dateTime") or date_val.get("date")
+        if date_str:
+            try:
+                return ensure_santiago(datetime.fromisoformat(date_str))
+            except ValueError, TypeError:
+                pass
+    return datetime.now(SANTIAGO_TZ)
+
+
+def _extract_event_datetime(
+    raw_event: dict[str, Any],
+    key: str,
+    fallback_key: str,
+) -> datetime | None:
+    """Extrae un datetime del evento soportando estructura anidada o esquema plano."""
+    val = raw_event.get(key)
+    if val is not None:
+        if isinstance(val, dict) and (val.get("dateTime") or val.get("date")):
+            return parse_event_datetime(val)
+        if isinstance(val, (datetime, str)):
+            return parse_event_datetime(val)
+
+    fallback_val = raw_event.get(fallback_key)
+    if fallback_val is not None:
+        return parse_event_datetime(fallback_val)
+
+    return None
 
 
 async def _handle_cancelled_event(
@@ -87,14 +120,14 @@ async def _handle_existing_event_update(
     raw_event: dict[str, Any],
 ) -> None:
     """Actualiza las fechas de una actividad existente si difieren con las de Google Calendar."""
-    start_dt = parse_event_datetime(raw_event.get("start", {}))
-    end_dt = parse_event_datetime(raw_event.get("end", {}))
+    start_dt = _extract_event_datetime(raw_event, "start", "start_time")
+    end_dt = _extract_event_datetime(raw_event, "end", "end_time")
 
     changed = False
-    if activity.activity_start_datetime != start_dt:
+    if start_dt is not None and activity.activity_start_datetime != start_dt:
         activity.activity_start_datetime = start_dt
         changed = True
-    if activity.activity_end_datetime != end_dt:
+    if end_dt is not None and activity.activity_end_datetime != end_dt:
         activity.activity_end_datetime = end_dt
         changed = True
 
@@ -119,8 +152,13 @@ async def _handle_new_external_event(
 ) -> None:
     """Crea una nueva fila en `activities` para un evento originado en Google Calendar UI."""
     event_id = raw_event["id"]
-    start_dt = parse_event_datetime(raw_event.get("start", {}))
-    end_dt = parse_event_datetime(raw_event.get("end", {}))
+    start_dt = _extract_event_datetime(raw_event, "start", "start_time")
+    if start_dt is None:
+        start_dt = datetime.now(SANTIAGO_TZ)
+
+    end_dt = _extract_event_datetime(raw_event, "end", "end_time")
+    if end_dt is None or end_dt <= start_dt:
+        end_dt = start_dt + timedelta(hours=1)
 
     creator_email = raw_event.get("creator", {}).get("email") or raw_event.get(
         "organizer", {}
@@ -186,10 +224,26 @@ def _fetch_raw_calendar_event(
     """Obtiene el evento desde Google Calendar y lo normaliza a diccionario."""
     event_data = calendar_service.get_event(event_id)
     if hasattr(event_data, "model_dump"):
-        return event_data.model_dump()
-    if hasattr(event_data, "dict"):
-        return event_data.dict()
-    return dict(event_data)
+        data = event_data.model_dump()
+    elif hasattr(event_data, "dict"):
+        data = event_data.dict()
+    else:
+        data = dict(event_data)
+
+    if "start_time" in data and "start" not in data and data["start_time"]:
+        st = ensure_santiago(data["start_time"])
+        data["start"] = {
+            "dateTime": st.isoformat(),
+            "timeZone": data.get("time_zone", "America/Santiago"),
+        }
+    if "end_time" in data and "end" not in data and data["end_time"]:
+        et = ensure_santiago(data["end_time"])
+        data["end"] = {
+            "dateTime": et.isoformat(),
+            "timeZone": data.get("time_zone", "America/Santiago"),
+        }
+
+    return data
 
 
 async def _handle_http_reconcile_error(
