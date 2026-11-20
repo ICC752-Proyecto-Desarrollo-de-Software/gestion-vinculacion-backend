@@ -636,6 +636,11 @@ class CalendarService:
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Consulta eventos modificados incrementalmente usando syncToken de Google Calendar.
 
+        Itera exhaustivamente sobre todas las páginas (nextPageToken) acumulando eventos
+        y retorna la lista completa junto con el nextSyncToken final.
+        En caso de que el syncToken haya expirado o sea inválido (HTTP 410 Gone),
+        inicia una sincronización completa limpia automáticamente.
+
         Args:
             sync_token: Token de sincronización previo (si es None, lista los eventos actuales).
             calendar_id: ID del calendario objetivo.
@@ -657,16 +662,46 @@ class CalendarService:
         if sync_token:
             params["syncToken"] = sync_token
 
-        try:
-            events_result = client.events().list(**params).execute()
+        all_items: list[dict[str, Any]] = []
+        page_token: str | None = None
+        next_sync_token: str | None = None
+
+        while True:
+            if page_token:
+                params["pageToken"] = page_token
+            else:
+                params.pop("pageToken", None)
+
+            try:
+                events_result = client.events().list(**params).execute()
+            except HttpError as exc:
+                is_410 = (
+                    hasattr(exc, "resp") and getattr(exc.resp, "status", None) == 410
+                ) or "410" in str(exc)
+                if sync_token and is_410:
+                    logger.warning(
+                        "Sync token invalidado o expirado (HTTP 410 Gone). Reiniciando sincronización completa..."
+                    )
+                    return self.list_events_incremental(
+                        sync_token=None,
+                        calendar_id=calendar_id,
+                        show_deleted=show_deleted,
+                    )
+                logger.error(f"Error al listar eventos incrementalmente: {exc}")
+                raise RuntimeError(
+                    f"Error al consultar cambios en Google Calendar: {exc.reason}"
+                ) from exc
+
             items = events_result.get("items", [])
-            next_sync_token = events_result.get("nextSyncToken")
-            return items, next_sync_token
-        except HttpError as exc:
-            logger.error(f"Error al listar eventos incrementalmente: {exc}")
-            raise RuntimeError(
-                f"Error al consultar cambios en Google Calendar: {exc.reason}"
-            ) from exc
+            if items:
+                all_items.extend(items)
+
+            page_token = events_result.get("nextPageToken")
+            if not page_token:
+                next_sync_token = events_result.get("nextSyncToken")
+                break
+
+        return all_items, next_sync_token
 
 
 _service_instance = CalendarService()
