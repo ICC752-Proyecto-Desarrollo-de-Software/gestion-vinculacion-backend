@@ -187,6 +187,77 @@ class AttendanceService:
             items=records,
         )
 
+    async def _commit_attendance_batch(
+        self,
+        activity_id: str,
+        assigned_staff: list[ActivityStaff],
+        items: list[AttendanceItemUpdate] | list[dict[str, Any]],
+    ) -> list[ActivityStaff]:
+        """Aplica las actualizaciones de asistencia y ejecuta el commit transaccional.
+
+        Args:
+            activity_id (str): Identificador de la actividad para logs de error.
+            assigned_staff (list[ActivityStaff]): Participaciones de laborantes asignados.
+            items (list[AttendanceItemUpdate] | list[dict[str, Any]]): Lote a aplicar.
+
+        Returns:
+            list[ActivityStaff]: Colección de participaciones actualizadas.
+
+        Raises:
+            HTTPException: 500 si falla la persistencia transaccional tras rollback.
+        """
+        try:
+            updated_staff = attendance_repository.apply_attendance_updates(
+                assigned_staff, items
+            )
+            await self.session.commit()
+            return updated_staff
+        except HTTPException:
+            await self.session.rollback()
+            raise
+        except Exception as exc:
+            await self.session.rollback()
+            logger.error(
+                f"Error al actualizar asistencia para la actividad {activity_id}: {exc}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Error interno al actualizar la asistencia",
+            ) from exc
+
+    @classmethod
+    def _build_batch_response(
+        cls,
+        activity: Activity,
+        assigned_staff: list[ActivityStaff],
+        updated_staff: list[ActivityStaff],
+    ) -> ActivityAttendanceBatchUpdateResponse:
+        """Construye el DTO de respuesta consolidada para la actualización por lote.
+
+        Args:
+            activity (Activity): Entidad de la actividad con fechas de inicio y término.
+            assigned_staff (list[ActivityStaff]): Colección de todas las participaciones.
+            updated_staff (list[ActivityStaff]): Colección de participaciones modificadas.
+
+        Returns:
+            ActivityAttendanceBatchUpdateResponse: Respuesta consolidada.
+        """
+        records, total_assigned, total_attended, duration_hours = (
+            cls._build_attendance_summary(activity, assigned_staff)
+        )
+        updated_records = [
+            cls._build_record_response(r, duration_hours) for r in updated_staff
+        ]
+        return ActivityAttendanceBatchUpdateResponse(
+            updated_count=len(updated_staff),
+            items=updated_records,
+            id_activity=activity.id_activity,
+            total_assigned=total_assigned,
+            total_attended=total_attended,
+            activity_duration_hours=duration_hours,
+            staff=records,
+        )
+
     async def update_attendance(
         self,
         activity_id: str,
@@ -228,37 +299,7 @@ class AttendanceService:
         assigned_ids = {r.act_staff_id_staff for r in assigned_staff}
         self._validate_staff_assignments(assigned_ids, items)
 
-        try:
-            updated_staff = attendance_repository.apply_attendance_updates(
-                assigned_staff, items
-            )
-            await self.session.commit()
-        except HTTPException:
-            await self.session.rollback()
-            raise
-        except Exception as exc:
-            await self.session.rollback()
-            logger.error(
-                f"Error al actualizar asistencia para la actividad {activity_id}: {exc}"
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Error interno al actualizar la asistencia",
-            ) from exc
-
-        records, total_assigned, total_attended, duration_hours = (
-            self._build_attendance_summary(activity, assigned_staff)
+        updated_staff = await self._commit_attendance_batch(
+            activity_id, assigned_staff, items
         )
-        updated_records = [
-            self._build_record_response(r, duration_hours) for r in updated_staff
-        ]
-
-        return ActivityAttendanceBatchUpdateResponse(
-            updated_count=len(updated_staff),
-            items=updated_records,
-            id_activity=activity.id_activity,
-            total_assigned=total_assigned,
-            total_attended=total_attended,
-            activity_duration_hours=duration_hours,
-            staff=records,
-        )
+        return self._build_batch_response(activity, assigned_staff, updated_staff)
