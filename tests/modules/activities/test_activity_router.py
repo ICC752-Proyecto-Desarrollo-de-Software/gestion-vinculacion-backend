@@ -95,3 +95,67 @@ def test_activities_router_get_by_id(
     assert body["title"] == "Feria Científica"
     assert body["activity_type"] == "feria"
     assert body["activity_hourly_payment"] == 20000
+
+
+def test_activities_router_direct_service_override(
+    client: TestClient,
+    mock_coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET /api/activities/{id} respete la inyección directa de get_activity_service."""
+    from app.modules.activities.dependencies import get_activity_service
+    from app.modules.activities.schemas.activity_schema import ActivityResponse
+
+    app.dependency_overrides[auth_guard] = lambda: mock_coordinator_user
+
+    mock_service = AsyncMock()
+    mock_service.get_activity.return_value = ActivityResponse(
+        id_activity="act-injected-999",
+        title="Charla Inyectada",
+        description="Descripción inyectada",
+        location="Auditorio",
+        start_datetime=datetime(2026, 11, 20, 10, 0, tzinfo=UTC),
+        end_datetime=datetime(2026, 11, 20, 12, 0, tzinfo=UTC),
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=15000,
+        id_coordinator=1,
+    )
+    app.dependency_overrides[get_activity_service] = lambda: mock_service
+
+    res = client.get("/api/activities/act-injected-999")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["id_activity"] == "act-injected-999"
+    assert body["title"] == "Charla Inyectada"
+    mock_service.get_activity.assert_awaited_once_with("act-injected-999")
+
+
+def test_activities_router_direct_attendance_service_override(
+    client: TestClient,
+    mock_coordinator_user: FirebaseUserSchema,
+) -> None:
+    """Valida que GET /api/activities/{id}/attendance respete la inyección directa de get_attendance_service."""
+    from app.auth.guards.auth_guard import coordinator_guard
+    from app.modules.activities.dependencies import get_attendance_service
+    from app.modules.activities.schemas.attendance_schema import (
+        ActivityAttendanceListResponse,
+    )
+
+    app.dependency_overrides[coordinator_guard] = lambda: mock_coordinator_user
+
+    mock_attendance = AsyncMock()
+    mock_attendance.get_attendance.return_value = ActivityAttendanceListResponse(
+        id_activity="act-attend-100",
+        total_assigned=0,
+        total_attended=0,
+        activity_duration_hours=2.0,
+        items=[],
+    )
+    app.dependency_overrides[get_attendance_service] = lambda: mock_attendance
+
+    res = client.get("/api/activities/act-attend-100/attendance")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["id_activity"] == "act-attend-100"
+    assert body["items"] == []
+    mock_attendance.get_attendance.assert_awaited_once_with("act-attend-100")

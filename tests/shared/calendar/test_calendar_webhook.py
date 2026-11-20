@@ -128,7 +128,7 @@ async def test_reconcile_new_external_event() -> None:
     with (
         patch.object(repo, "get_by_id", return_value=None),
         patch(
-            "app.shared.calendar.services.calendar_sync_service.resolve_coordinator_by_email",
+            "app.modules.activities.services.activity_sync_service.resolve_coordinator_by_email",
             return_value=1,
         ),
         patch.object(repo, "create", new_callable=AsyncMock) as mock_create,
