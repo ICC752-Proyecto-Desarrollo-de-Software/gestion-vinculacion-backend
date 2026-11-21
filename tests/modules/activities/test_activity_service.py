@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException, status
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.modules.activities.models.activity_model import (
@@ -384,3 +385,67 @@ async def test_activity_service_get_activity_transitions_finished_to_cancelled()
 
     mock_update.assert_awaited_once_with(act_finished, ActivityStatus.CANCELLED)
     assert result.activity_status == ActivityStatus.CANCELLED
+
+
+@pytest.mark.anyio
+async def test_update_activity_rejects_single_date_creating_invalid_range() -> None:
+    """Verifica que actualizar una sola fecha generando un rango invertido lance HTTPException(400) sin llamar a Calendar."""
+    mock_db, mock_cal = AsyncMock(), MagicMock()
+    now = datetime.now(UTC)
+    existing_act = Activity(
+        id_activity="evt-date-check",
+        activity_start_datetime=now + timedelta(days=2),
+        activity_end_datetime=now + timedelta(days=2, hours=2),
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    update_dto = ActivityUpdate(
+        start_datetime=now + timedelta(days=2, hours=3),
+    )
+
+    service = ActivityService(mock_db, mock_cal)
+    with (
+        patch.object(service.repository, "get_by_id", return_value=existing_act),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await service.update_activity("evt-date-check", update_dto)
+
+    assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert (
+        "La fecha/hora de término debe ser estrictamente posterior"
+        in exc_info.value.detail
+    )
+    mock_cal.update_event.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_update_activity_rejects_end_datetime_prior_to_start() -> None:
+    """Verifica que actualizar solo end_datetime antes del inicio existente lance HTTPException(400)."""
+    mock_db, mock_cal = AsyncMock(), MagicMock()
+    now = datetime.now(UTC)
+    existing_act = Activity(
+        id_activity="evt-date-check-2",
+        activity_start_datetime=now + timedelta(days=2),
+        activity_end_datetime=now + timedelta(days=2, hours=2),
+        activity_type=ActivityType.TALK,
+        activity_status=ActivityStatus.SCHEDULED,
+        activity_hourly_payment=20000,
+        activity_id_coordinator=1,
+    )
+
+    update_dto = ActivityUpdate(
+        end_datetime=now + timedelta(days=1),
+    )
+
+    service = ActivityService(mock_db, mock_cal)
+    with (
+        patch.object(service.repository, "get_by_id", return_value=existing_act),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await service.update_activity("evt-date-check-2", update_dto)
+
+    assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
+    mock_cal.update_event.assert_not_called()

@@ -24,6 +24,7 @@ from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventUpdate,
     CalendarWatchResponse,
 )
+from app.shared.time_utils import SANTIAGO_TZ, ensure_santiago
 
 CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar",
@@ -236,11 +237,14 @@ class CalendarService:
         return calendar_id or settings.GOOGLE_CALENDAR_ID or "primary"
 
     def _parse_event_datetime(self, date_dict: dict[str, Any]) -> datetime:
-        """Convierte una estructura de fecha/hora de Google Calendar a un objeto datetime."""
+        """Convierte una estructura de fecha/hora de Google Calendar a un objeto datetime.
+
+        Garantiza que el valor retornado siempre sea timezone-aware en la zona de Santiago.
+        """
         date_str = date_dict.get("dateTime") or date_dict.get("date")
         if not date_str:
-            return datetime.now()
-        return datetime.fromisoformat(date_str)
+            return datetime.now(SANTIAGO_TZ)
+        return ensure_santiago(datetime.fromisoformat(date_str))
 
     def _format_event_response(
         self, raw_event: dict[str, Any]
@@ -267,9 +271,20 @@ class CalendarService:
             or "America/Santiago"
         )
 
+        raw_summary = raw_event.get("summary")
+        summary = (
+            raw_summary.strip()
+            if isinstance(raw_summary, str) and raw_summary.strip()
+            else (
+                "(Evento cancelado)"
+                if raw_event.get("status") == "cancelled"
+                else "(Sin título)"
+            )
+        )
+
         return CalendarEventResponse(
             id=raw_event["id"],
-            summary=raw_event.get("summary", ""),
+            summary=summary,
             description=raw_event.get("description"),
             location=raw_event.get("location"),
             start_time=start_dt,
@@ -617,12 +632,19 @@ class CalendarService:
         self,
         sync_token: str | None = None,
         calendar_id: str | None = None,
+        show_deleted: bool = True,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Consulta eventos modificados incrementalmente usando syncToken de Google Calendar.
+
+        Itera exhaustivamente sobre todas las páginas (nextPageToken) acumulando eventos
+        y retorna la lista completa junto con el nextSyncToken final.
+        En caso de que el syncToken haya expirado o sea inválido (HTTP 410 Gone),
+        inicia una sincronización completa limpia automáticamente.
 
         Args:
             sync_token: Token de sincronización previo (si es None, lista los eventos actuales).
             calendar_id: ID del calendario objetivo.
+            show_deleted: Indica si se deben incluir eventos cancelados o eliminados.
 
         Returns:
             tuple[list[dict[str, Any]], str | None]: Lista de diccionarios de eventos y el nextSyncToken.
@@ -635,20 +657,52 @@ class CalendarService:
         params: dict[str, Any] = {
             "calendarId": target_calendar,
             "singleEvents": True,
+            "showDeleted": show_deleted,
         }
         if sync_token:
             params["syncToken"] = sync_token
 
-        try:
-            events_result = client.events().list(**params).execute()
+        all_items: list[dict[str, Any]] = []
+        page_token: str | None = None
+        next_sync_token: str | None = None
+
+        while True:
+            if page_token:
+                params["pageToken"] = page_token
+            else:
+                params.pop("pageToken", None)
+
+            try:
+                events_result = client.events().list(**params).execute()
+            except HttpError as exc:
+                is_410 = (
+                    getattr(getattr(exc, "resp", None), "status", None) in (410, "410")
+                    or getattr(exc, "status_code", None) == 410
+                )
+                if sync_token and is_410:
+                    logger.warning(
+                        "Sync token invalidado o expirado (HTTP 410 Gone). Reiniciando sincronización completa..."
+                    )
+                    return self.list_events_incremental(
+                        sync_token=None,
+                        calendar_id=calendar_id,
+                        show_deleted=show_deleted,
+                    )
+                logger.error(f"Error al listar eventos incrementalmente: {exc}")
+                raise RuntimeError(
+                    f"Error al consultar cambios en Google Calendar: {exc.reason}"
+                ) from exc
+
             items = events_result.get("items", [])
-            next_sync_token = events_result.get("nextSyncToken")
-            return items, next_sync_token
-        except HttpError as exc:
-            logger.error(f"Error al listar eventos incrementalmente: {exc}")
-            raise RuntimeError(
-                f"Error al consultar cambios en Google Calendar: {exc.reason}"
-            ) from exc
+            if items:
+                all_items.extend(items)
+
+            page_token = events_result.get("nextPageToken")
+            if not page_token:
+                next_sync_token = events_result.get("nextSyncToken")
+                break
+
+        return all_items, next_sync_token
 
 
 _service_instance = CalendarService()
