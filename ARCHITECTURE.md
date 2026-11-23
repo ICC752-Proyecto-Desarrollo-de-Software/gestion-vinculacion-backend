@@ -21,9 +21,11 @@ El backend centraliza y automatiza los procesos operativos de vinculación tempr
 
 ---
 
-## 2. Diagrama de Contexto del Sistema (C4 Nivel 1)
+## 2. Diagrama de Contexto del Backend (C4 Nivel 1)
 
-El siguiente diagrama delimita las fronteras del backend, los actores que interactúan con él y las dependencias externas integradas:
+El siguiente diagrama delimita las fronteras inmediatas del backend, sus actores y dependencias externas.
+
+> Para los diagramas C4 formales a nivel de solución global del proyecto (Contexto Nivel 1 y Contenedores Nivel 2 de la plataforma completa), la fuente autoritativa del sistema reside en el repositorio de documentación central `gestion-vinculacion-docs/project/arquitectura/c4/`.
 
 ```mermaid
 flowchart TD
@@ -59,9 +61,9 @@ flowchart TD
 
 ---
 
-## 3. Diagrama de Contenedores y Módulos (C4 Nivel 2)
+## 3. Diagrama de Componentes del Backend (C4 Nivel 3)
 
-El diseño del backend es **modular orientado a dominios** y organizado en **capas unidireccionales**:
+El diseño interno del backend es **modular orientado a dominios** y organizado en **capas de componentes unidireccionales**:
 
 ```mermaid
 flowchart LR
