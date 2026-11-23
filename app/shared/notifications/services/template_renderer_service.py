@@ -1,8 +1,9 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
@@ -10,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 from app.core.config import settings
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
+    ActivityInfo,
     ActivityRescheduledPayload,
     CallOpenedPayload,
     NotificationPayload,
@@ -82,6 +84,29 @@ def sanitize_header(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ")
 
 
+def _format_utc_calendar_date(value: datetime) -> str:
+    """Convierte un datetime a cadena UTC en formato YYYYMMDDTHHMMSSZ."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=SANTIAGO_TZ)
+    return value.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def build_google_calendar_url(activity: ActivityInfo) -> str:
+    """Genera la URL directa ("Añadir a Google Calendar") para el evento."""
+    start_utc = _format_utc_calendar_date(activity.start_datetime)
+    end_utc = _format_utc_calendar_date(activity.end_datetime)
+    params: dict[str, str] = {
+        "action": "TEMPLATE",
+        "text": activity.title,
+        "dates": f"{start_utc}/{end_utc}",
+    }
+    if activity.description:
+        params["details"] = activity.description
+    if activity.location:
+        params["location"] = activity.location
+    return f"https://calendar.google.com/calendar/render?{urlencode(params)}"
+
+
 # Tipo de payload -> (nombre base de la plantilla, función que arma el asunto).
 _TEMPLATES: dict[type, tuple[str, Callable[..., str]]] = {
     CallOpenedPayload: (
@@ -130,6 +155,8 @@ class TemplateRenderer:
         self._env.filters["datetime_es"] = format_datetime_es
         self._env.filters["date_es"] = format_date_es
         self._env.filters["clp"] = format_clp
+        self._env.filters["google_calendar_url"] = build_google_calendar_url
+        self._env.globals["google_calendar_url"] = build_google_calendar_url
 
     def render(
         self, payload: NotificationPayload, recipient: RecipientInfo
@@ -149,6 +176,7 @@ class TemplateRenderer:
             "activity": payload.activity,
             "recipient": recipient,
             "invitations_url": self._invitations_url,
+            "google_calendar_url": build_google_calendar_url(payload.activity),
         }
         return RenderedEmail(
             subject=sanitize_header(build_subject(payload)),
