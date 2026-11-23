@@ -44,6 +44,7 @@ async def get_monthly_attended_staff(
             ActivityStaff.act_staff_attended.is_(True),
             Activity.activity_start_datetime >= start_datetime,
             Activity.activity_start_datetime <= end_datetime,
+            Activity.activity_status != ActivityStatus.CANCELLED,
         )
         .order_by(
             StudentStaff.staff_enrollment_number.asc(),
