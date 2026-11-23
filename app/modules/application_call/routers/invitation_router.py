@@ -12,6 +12,10 @@ from app.modules.application_call.schemas.invitation_schema import (
     InvitationResponse,
 )
 from app.modules.application_call.services.invitation_service import InvitationService
+from app.shared.calendar.services.calendar_service import (
+    CalendarService,
+    get_calendar_service,
+)
 from app.shared.notifications.services.notification_service import (
     NotificationService,
     get_notification_service,
@@ -81,8 +85,13 @@ async def respond_to_invitation(
     invitation_id: int = Path(..., ge=1, description="Identificador de la invitación"),
     db: AsyncSession = Depends(get_db),
     student_staff: FirebaseUserSchema = Depends(student_staff_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
     notification_service: NotificationService = Depends(get_notification_service),
 ) -> InvitationResponse:
     """Registra la respuesta del laborante autenticado a una invitación directa."""
-    service = InvitationService(db, notification_service=notification_service)
+    service = InvitationService(
+        db,
+        calendar_service=calendar_service,
+        notification_service=notification_service,
+    )
     return await service.respond_to_invitation(invitation_id, student_staff, data)
