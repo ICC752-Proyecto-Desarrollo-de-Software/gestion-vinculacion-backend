@@ -1,105 +1,170 @@
 # Gestión de Vinculación Backend
 
-Backend para la plataforma de **Gestión de Vinculación Temprana**, desarrollado con **FastAPI**, **PostgreSQL** (SQLAlchemy AsyncIO), **Alembic** y autenticación federada con **Firebase Admin SDK**.
+Backend para la plataforma de **Gestión de Vinculación Temprana** (Universidad de La Frontera - UFRO), desarrollado con **FastAPI**, **PostgreSQL** (SQLAlchemy AsyncIO), **Alembic** y autenticación federada con **Firebase Admin SDK**.
+
+Para detalles profundos sobre el diseño del sistema, diagramas C4 y subsistemas de integración, consulta [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
-## 1. Estructura del Proyecto
+## Tabla de Contenidos
 
-El proyecto sigue una estructura modular orientada a dominio y organizada en capas:
+- [Características Principales](#características-principales)
+- [Arquitectura y Stack Tecnológico](#arquitectura-y-stack-tecnológico)
+- [Mapa de Módulos del Sistema](#mapa-de-módulos-del-sistema)
+- [Requisitos Previos](#requisitos-previos)
+- [Inicio Rápido (Quick Start en 2 Minutos)](#inicio-rápido-quick-start-en-2-minutos)
+- [Comandos de Desarrollo y Verificación](#comandos-de-desarrollo-y-verificación)
+- [Precarga de Datos (Seeds)](#precarga-de-datos-seeds)
+- [Variables de Entorno Esenciales](#variables-de-entorno-esenciales)
+- [Documentación Interactiva](#documentación-interactiva)
 
-```text
-gestion-vinculacion-backend/
-├── app/
-│   ├── main.py              # Inicialización de FastAPI, CORS y lifespan
-│   ├── models.py            # Registro centralizado de modelos ORM para Alembic
-│   ├── api/
-│   │   └── router.py        # Router raíz (/api) donde se montan los módulos
-│   ├── core/
-│   │   ├── config.py        # Variables de entorno con pydantic-settings
-│   │   └── database/        # Motor asíncrono y sesión de base de datos (get_db)
-│   ├── auth/                # Módulo transversal de autenticación y autorización
-│   │   ├── guards/          # Dependencias de seguridad (auth_guard, etc.)
-│   │   ├── routers/         # Endpoints de autenticación (auth_router.py)
-│   │   ├── services/        # Lógica de negocio (user_service.py, auth_service.py)
-│   │   ├── repositories/    # Consultas SQLAlchemy a la BD (auth_repository.py)
-│   │   ├── schemas/         # DTOs y validación con Pydantic (auth_schema.py)
-│   │   └── models/          # Entidades ORM (user_model.py, role_model.py, coordinator_model.py)
-│   ├── modules/             # Módulos futuros de negocio (ej: /actividades, etc.)
-│   └── shared/              # Código y utilitarios compartidos entre módulos
-├── migrations/              # Migraciones de base de datos con Alembic
-├── scripts/                 # Scripts de utilidad y precarga de datos (seeds)
-├── docker-compose.yml       # Orquestación de servicios (db, migrate, api)
-├── Dockerfile               # Construcción de la imagen de la API
-└── .env.example             # Plantilla de variables de entorno
-```
+---
 
-### Regla de Dependencia entre Capas
-Para mantener el código ordenado y desacoplado, las dependencias fluyen siempre en una sola dirección:
+## Características Principales
 
+- **Gestión Integral de Actividades:** Creación, reprogramación, cálculo de estados efectivos, registro de asistencias y exportación de liquidaciones de pago en Excel.
+- **Convocatorias y Asignaciones de Staff:** Flujo completo de apertura de convocatorias, postulación por orden de llegada, selección transaccional e invitaciones directas a laborantes.
+- **Sincronización con Google Calendar:** Integración con la API de Google Calendar mediante cuenta de servicio, webhook bidireccional y despacho de invitaciones estándar iCalendar (RFC 5545 / `.ics`) a las casillas institucionales de los laborantes sin requerir Domain-Wide Delegation (DWD).
+- **Notificaciones Transaccionales:** Emisión asíncrona de correos con plantillas HTML/texto (Jinja2) y reintentos ante fallos SMTP transitorios vía `aiosmtplib`.
+- **Autenticación Federada:** Verificación de tokens JWT mediante Firebase Admin SDK y resolución automática de roles en base de datos local según dominio institucional (`@ufrontera.cl` para coordinadores, `@ufromail.cl` para laborantes).
+
+---
+
+## Arquitectura y Stack Tecnológico
+
+- **Lenguaje / Runtime:** Python `>=3.14` gestionado con `uv`.
+- **Framework Web:** FastAPI `>=0.142.2` (ASGI asíncrono).
+- **Persistencia y ORM:** PostgreSQL con `asyncpg` y SQLAlchemy `>=2.1.4` (AsyncIO).
+- **Control de Esquemas:** Alembic (migraciones versionadas en `migrations/`).
+- **Autenticación:** Firebase Admin SDK (`firebase-admin`).
+- **Integraciones:** Google API Python Client, Jinja2, openpyxl, aiosmtplib.
+
+### Regla de Dependencia Unidireccional
 ```text
 routers → services → repositories → models
 ```
-- **Routers**: Reciben peticiones HTTP, validan schemas de entrada y llaman a los servicios. No tocan la base de datos directamente.
-- **Services**: Contienen la lógica y reglas de negocio. Usan repositorios para persistir o consultar datos.
-- **Repositories**: Encapsulan únicamente las consultas a la base de datos (SQLAlchemy). No contienen lógica de negocio.
-- **Models**: Definen las tablas y relaciones ORM.
+- **Routers:** Reciben peticiones HTTP, validan esquemas Pydantic y delegan en los servicios. No interactúan directamente con la base de datos.
+- **Services:** Concentran las reglas de negocio y orquestación. Pueden comunicarse con otros servicios o utilitarios compartidos.
+- **Repositories:** Encapsulan exclusivamente las operaciones de lectura/escritura en base de datos con SQLAlchemy. No alojan reglas de negocio.
+- **Models:** Definen las entidades y tablas relacionales de la base de datos.
+
+> **Importante:** El módulo transversal `app/auth/` no debe depender de ningún módulo de negocio (`app/modules/*`).
 
 ---
 
-## 2. Cómo Correr la API
+## Mapa de Módulos del Sistema
 
-La forma recomendada de levantar el proyecto en desarrollo es usando **Docker Compose**, que gestiona la base de datos PostgreSQL, ejecuta las migraciones pendientes y arranca el servidor FastAPI.
-
-### Requisitos Previos
-- Docker y Docker Compose instalados.
-- Archivo de credenciales de Firebase (`firebase-adminsdk.json`) colocado en la raíz del proyecto.
-
-### Pasos:
-1. **Configurar el archivo `.env`**:
-   ```bash
-   cp .env.example .env
-   ```
-   *(Ajusta las credenciales de PostgreSQL o Firebase en `.env` si es necesario).*
-
-2. **Levantar los contenedores**:
-   ```bash
-   docker compose up --build
-   ```
-   Esto iniciará:
-   - `db`: Base de datos PostgreSQL en el puerto `5432`.
-   - `migrate`: Aplica automáticamente las migraciones con Alembic (`alembic upgrade head`).
-   - `api`: Servidor FastAPI en `http://localhost:8000`.
-
-3. **Acceder a la Documentación Interactiva**:
-   - **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs)
-   - **ReDoc**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
-   - **Healthcheck**: [http://localhost:8000/health](http://localhost:8000/health)
+| Módulo / Paquete | Capas y Rutas | Responsabilidad Principal |
+| :--- | :--- | :--- |
+| **`app/auth/`** | `/api/auth/` | Autenticación, resolución de usuario por correo único, guards (`coordinator_guard`, `student_staff_guard`) y roles. |
+| **`app/modules/activities/`** | `/api/activities/` | CRUD de actividades, registro de asistencia, reportes de pago y exportación a planilla Excel. |
+| **`app/modules/application_call/`** | `/api/application-calls/`, `/api/invitations/` | Gestión de convocatorias, postulaciones, asignación directa y respuesta a invitaciones directas. |
+| **`app/modules/student_staff/`** | `/api/student-staff/` | Perfil de laborantes, catálogo académico (facultades, carreras) y gestión de disponibilidad horaria. |
+| **`app/shared/calendar/`** | `/api/calendar/` | Sincronización con Google Calendar, webhook push de eventos, scheduler de renovación y motor iCalendar RFC 5545 (`ICalendarService`). |
+| **`app/shared/notifications/`** | Interno | Renderizado de plantillas Jinja2, composición MIME multipart con adjunto `.ics` y envío SMTP en segundo plano (`NotificationService`). |
+| **`app/shared/document_generation/`** | Interno | Generación programática de planillas Excel (.xlsx) con `openpyxl`. |
 
 ---
 
-## 3. Cómo Usar los Seeds (Precarga de Datos)
+## Requisitos Previos
 
-En la carpeta `scripts/` se incluyen herramientas para poblar la base de datos de forma rápida para pruebas locales.
+- Docker `>= 24.0` y Docker Compose `v2` *(recomendado)*.
+- Opcional para desarrollo nativo: `uv` instalado (`curl -LsSf https://astral.sh/uv/install.sh | sh`) y Python `>=3.14`.
+- Archivo de credenciales de Firebase (`firebase-adminsdk.json`) en la raíz del proyecto.
 
-> [!TIP]
-> Ejecuta estos comandos con la base de datos ya levantada (`docker compose up -d db migrate`).
+---
 
-### 3.1. Precargar los Roles Básicos
-Inserta en la tabla `roles` los roles requeridos (`coordinador`, `laborante`, `administrador`). Es idempotente (si ya existen, no los duplica):
+## Inicio Rápido (Quick Start en 2 Minutos)
+
+### Opción A: Con Docker Compose (Recomendado)
+
 ```bash
-docker compose run --rm api python scripts/seed_roles.py
+# 1. Copiar plantilla de entorno
+cp .env.example .env
+
+# 2. Levantar los servicios (DB, migraciones automáticas y API)
+docker compose up --build
 ```
 
-### 3.2. Precargar un Coordinador de Prueba
-Crea un usuario con rol de coordinador para poder probar el login y el acceso al panel:
+El servidor API quedará disponible en `http://localhost:8000`.
 
-- **Con correo por defecto** (`coordinador@ufrontera.cl`):
-  ```bash
-  docker compose run --rm api python scripts/seed_coordinator.py
-  ```
+### Opción B: Entorno Nativo con `uv`
 
-- **Con tu propio correo institucional** (para probar con tu cuenta de Google/Firebase):
-  ```bash
-  docker compose run --rm api python scripts/seed_coordinator.py tu.correo@ufrontera.cl
-  ```
+```bash
+# 1. Configurar variables de entorno (apuntando a una BD Postgres accesible)
+cp .env.example .env
+
+# 2. Instalar dependencias del proyecto
+uv sync
+
+# 3. Aplicar migraciones
+uv run alembic upgrade head
+
+# 4. Iniciar el servidor de desarrollo
+uv run uvicorn app.main:app --reload
+```
+
+---
+
+## Comandos de Desarrollo y Verificación
+
+```bash
+# Ejecutar la suite completa de pruebas unitarias e integración
+uv run pytest
+
+# Ejecutar una prueba específica
+uv run pytest tests/shared/calendar/test_ical_service.py -v
+
+# Verificación de linter estático (CI)
+uv run --only-group dev ruff check .
+
+# Formateo de código según los estándares del proyecto
+uv run --only-group dev ruff format .
+
+# Generar una nueva migración con detección automática
+uv run alembic revision --autogenerate -m "descripcion_del_cambio"
+
+# Aplicar migraciones hasta la versión más reciente
+uv run alembic upgrade head
+```
+
+---
+
+## Precarga de Datos (Seeds)
+
+Herramientas para poblar la base de datos de desarrollo con datos iniciales:
+
+```bash
+# 1. Insertar roles básicos (coordinador, laborante, administrador) - Idempotente
+docker compose run --rm api python scripts/seed_roles.py
+
+# 2. Precargar un coordinador de pruebas con correo institucional
+docker compose run --rm api python scripts/seed_coordinator.py coordinador@ufrontera.cl
+
+# 3. Precargar catálogo de facultades y carreras
+docker compose run --rm api python scripts/seed_faculties_degrees.py
+```
+
+---
+
+## Variables de Entorno Esenciales
+
+| Variable | Requerida | Valor por Defecto | Descripción |
+| :--- | :---: | :--- | :--- |
+| `DATABASE_URL` | Sí | `postgresql+asyncpg://...` | Cadena de conexión asíncrona a PostgreSQL. |
+| `FIREBASE_CREDENTIALS_PATH` | Sí | `firebase-adminsdk.json` | Ruta local del archivo de credenciales de Firebase. |
+| `COORDINATOR_VALID_EMAIL` | Sí | `ufrontera.cl` | Dominio institucional requerido para el rol de coordinador. |
+| `STUDENT_STAFF_VALID_EMAIL` | Sí | `ufromail.cl` | Dominio institucional requerido para el rol de laborante. |
+| `GOOGLE_CALENDAR_ID` | No | `primary` | Identificador del Google Calendar gestionado por la Service Account. |
+| `SMTP_HOST` / `SMTP_PORT` | No | `smtp.gmail.com:587` | Parámetros del servidor SMTP para notificaciones por correo. |
+| `FRONTEND_URL` | No | `http://localhost:3000` | URL base del cliente web (empleada para enlaces en correos). |
+
+---
+
+## Documentación Interactiva
+
+Con la API en ejecución, puedes explorar los contratos REST en:
+
+- **Swagger UI:** [http://localhost:8000/docs](http://localhost:8000/docs)
+- **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
+- **Healthcheck:** [http://localhost:8000/health](http://localhost:8000/health)
