@@ -1,5 +1,7 @@
 """Router de endpoints REST para reportería, exportación de pagos y KPIs de actividades."""
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,14 +66,27 @@ async def get_my_kpis(
     summary="Previsualizar reporte mensual consolidado de pagos (Solo Coordinador)",
 )
 async def preview_payment_report(
-    month: int = Query(..., description="Mes del periodo a liquidar (1-12)"),
-    year: int = Query(..., description="Año del periodo a liquidar (>= 2020)"),
+    month: int = Query(..., description="Mes contable a liquidar (1-12)"),
+    year: int = Query(..., description="Año contable a liquidar (>= 2020)"),
+    start_date: date | None = Query(
+        default=None,
+        description="Fecha de inicio personalizada para el corte de asistencias (YYYY-MM-DD)",
+    ),
+    end_date: date | None = Query(
+        default=None,
+        description="Fecha de término personalizada para el corte de asistencias (YYYY-MM-DD)",
+    ),
     db: AsyncSession = Depends(get_db),
     _user: FirebaseUserSchema = Depends(coordinator_guard),
 ) -> PaymentReportPreviewResponse:
     """Retorna la consolidación mensual de horas y remuneraciones calculadas por laborante."""
     service = ReportService(db)
-    return await service.get_payment_report(month=month, year=year)
+    return await service.get_payment_report(
+        month=month,
+        year=year,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
 
 @router.get(
@@ -80,11 +95,19 @@ async def preview_payment_report(
     summary="Descargar planilla mensual de liquidación en Excel XLSX (Solo Coordinador)",
 )
 async def export_payment_report(
-    month: int = Query(..., description="Mes del periodo a liquidar (1-12)"),
-    year: int = Query(..., description="Año del periodo a liquidar (>= 2020)"),
+    month: int = Query(..., description="Mes contable a liquidar (1-12)"),
+    year: int = Query(..., description="Año contable a liquidar (>= 2020)"),
     export_type: PaymentReportExportType = Query(
         default=PaymentReportExportType.DAILY,
         description="Modalidad de exportación: 'daily' para detalle de actividades o 'sbl' para consolidado de Finanzas.",
+    ),
+    start_date: date | None = Query(
+        default=None,
+        description="Fecha de inicio personalizada para el corte de asistencias (YYYY-MM-DD)",
+    ),
+    end_date: date | None = Query(
+        default=None,
+        description="Fecha de término personalizada para el corte de asistencias (YYYY-MM-DD)",
     ),
     db: AsyncSession = Depends(get_db),
     _user: FirebaseUserSchema = Depends(coordinator_guard),
@@ -92,7 +115,11 @@ async def export_payment_report(
     """Genera en memoria y transmite en streaming la planilla Excel de liquidación."""
     service = ReportService(db)
     buffer, filename = await service.export_payment_report_excel(
-        month=month, year=year, export_type=export_type
+        month=month,
+        year=year,
+        export_type=export_type,
+        start_date=start_date,
+        end_date=end_date,
     )
 
     return StreamingResponse(

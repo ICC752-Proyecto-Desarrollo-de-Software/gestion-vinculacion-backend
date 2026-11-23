@@ -2,7 +2,7 @@
 
 import asyncio
 import io
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,7 @@ from app.shared.time_utils import (
     SANTIAGO_TZ,
     compute_month_bounds,
     get_previous_month,
+    resolve_report_period_bounds,
 )
 
 
@@ -216,11 +217,28 @@ class ReportService:
         return summary_items
 
     async def get_payment_report(
-        self, month: int, year: int
+        self,
+        month: int,
+        year: int,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> PaymentReportPreviewResponse:
         """Genera el reporte consolidado mensual de pagos para previsualización JSON."""
         self._validate_period(month, year)
-        start_dt, end_dt = self._compute_period_bounds(month, year)
+        try:
+            start_dt, end_dt, eff_start_date, eff_end_date = (
+                resolve_report_period_bounds(
+                    month=month,
+                    year=year,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
 
         participations = await report_repository.get_monthly_attended_staff(
             self.session, start_dt, end_dt
@@ -234,6 +252,8 @@ class ReportService:
         return PaymentReportPreviewResponse(
             month=month,
             year=year,
+            start_date=eff_start_date,
+            end_date=eff_end_date,
             total_staff=len(summary_items),
             total_hours=total_global_hours,
             total_payment_clp=total_global_payment,
@@ -289,9 +309,16 @@ class ReportService:
         month: int,
         year: int,
         export_type: PaymentReportExportType = PaymentReportExportType.DAILY,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> tuple[io.BytesIO, str]:
         """Exporta la planilla mensual de pagos en formato XLSX en memoria para streaming."""
-        report = await self.get_payment_report(month, year)
+        report = await self.get_payment_report(
+            month=month,
+            year=year,
+            start_date=start_date,
+            end_date=end_date,
+        )
         template_path, headers, rows, filename = self._build_export_rows(
             report, export_type, month, year
         )
