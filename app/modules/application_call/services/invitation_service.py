@@ -1,8 +1,10 @@
 """Servicio de lógica de negocio para invitaciones directas a actividades."""
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, status
+from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +27,17 @@ from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
     StudentStaff,
 )
+from app.shared.notifications.schemas.notification_schema import (
+    ActivityInfo,
+    RecipientInfo,
+    StaffAssignedPayload,
+)
+
+if TYPE_CHECKING:
+    from app.shared.calendar.services.calendar_service import CalendarService
+    from app.shared.notifications.services.notification_service import (
+        NotificationService,
+    )
 
 
 def _is_activity_available(activity: Activity, now: datetime) -> bool:
@@ -38,8 +51,15 @@ def _is_activity_available(activity: Activity, now: datetime) -> bool:
 class InvitationService:
     """Servicio de negocio para gestionar invitaciones directas."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        calendar_service: CalendarService | None = None,
+        notification_service: NotificationService | None = None,
+    ) -> None:
         self.session = session
+        self.calendar_service = calendar_service
+        self.notification_service = notification_service
 
     async def _resolve_staff_or_403(
         self, firebase_user: FirebaseUserSchema
@@ -445,9 +465,12 @@ class InvitationService:
                 await self._sync_participation_on_accept(
                     activity.id_activity, staff.id_staff, now
                 )
-            return await self._update_and_commit_invitation_response(
+            result = await self._update_and_commit_invitation_response(
                 invitation, activity, staff, new_status, now
             )
+            if new_status == InvitationStatus.ACCEPTED:
+                await self._notify_invitation_accepted(activity, staff)
+            return result
         except IntegrityError:
             await self.session.rollback()
             raise HTTPException(
@@ -456,4 +479,81 @@ class InvitationService:
                     "No se pudo registrar la respuesta porque el laborante ya "
                     "estaba asignado a esta actividad."
                 ),
+            )
+
+    def _build_activity_info(self, activity: Activity) -> ActivityInfo:
+        """Arma los datos planos de la actividad para los correos de notificación."""
+        title = f"Actividad ({activity.activity_type.value})"
+        description = ""
+        location = ""
+        if self.calendar_service is not None:
+            try:
+                event = self.calendar_service.get_event(activity.id_activity)
+                title = event.summary or title
+                description = event.description or ""
+                location = event.location or ""
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "No se pudo leer Calendar para notificar la actividad {}: {}",
+                    activity.id_activity,
+                    exc,
+                )
+        coordinator_user = (
+            activity.coordinator.user
+            if getattr(activity, "coordinator", None)
+            else None
+        )
+        coordinator_name = None
+        coordinator_email = None
+        if coordinator_user is not None:
+            name_val = getattr(coordinator_user, "user_name", None)
+            last_val = getattr(coordinator_user, "user_lastname", None)
+            if isinstance(name_val, str) and isinstance(last_val, str):
+                coordinator_name = f"{name_val} {last_val}".strip()
+            email_val = getattr(coordinator_user, "user_email", None)
+            if isinstance(email_val, str):
+                coordinator_email = email_val
+        return ActivityInfo(
+            title=title,
+            activity_id=activity.id_activity,
+            description=description,
+            location=location,
+            activity_type=activity.activity_type.value,
+            start_datetime=activity.activity_start_datetime,
+            end_datetime=activity.activity_end_datetime,
+            hourly_payment=activity.activity_hourly_payment,
+            coordinator_name=coordinator_name,
+            coordinator_email=coordinator_email,
+        )
+
+    async def _notify_invitation_accepted(
+        self, activity: Activity, staff: StudentStaff
+    ) -> None:
+        """Encola el correo de confirmación de asignación al aceptar una invitación."""
+        if self.notification_service is None:
+            return
+        try:
+            full_activity = await application_call_repository.get_activity_by_id(
+                self.session, activity.id_activity
+            )
+            target_activity = full_activity or activity
+            user = staff.user
+            if not user or not user.user_email:
+                return
+            recipients = [
+                RecipientInfo(
+                    name=f"{user.user_name} {user.user_lastname}".strip()
+                    or user.user_email,
+                    email=user.user_email,
+                )
+            ]
+            payload = StaffAssignedPayload(
+                activity=self._build_activity_info(target_activity),
+                via_call=False,
+            )
+            self.notification_service.notify_staff_assigned(recipients, payload)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "No se pudo notificar la asignación por aceptación de invitación para {}",
+                activity.id_activity,
             )

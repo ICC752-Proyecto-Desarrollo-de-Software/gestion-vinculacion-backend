@@ -46,6 +46,7 @@ class ActivityInfo(BaseModel):
     """Datos planos de la actividad que se incluyen en los correos."""
 
     title: str
+    activity_id: str | None = None
     description: str = ""
     location: str = ""
     activity_type: str

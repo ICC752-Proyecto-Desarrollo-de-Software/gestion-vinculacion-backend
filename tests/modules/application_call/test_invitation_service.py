@@ -26,6 +26,13 @@ from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
     StudentStaff,
 )
+from app.shared.notifications.schemas.notification_schema import (
+    RecipientInfo,
+    StaffAssignedPayload,
+)
+from app.shared.notifications.services.notification_service import (
+    NotificationService,
+)
 
 REPO_PATH = (
     "app.modules.application_call.services.invitation_service."
@@ -753,3 +760,42 @@ async def test_respond_integrity_error(
 
     assert exc.value.status_code == 409
     mock_session.rollback.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_respond_accept_notifies_staff_assigned(
+    mock_session: AsyncMock,
+    firebase_user: FirebaseUserSchema,
+) -> None:
+    """Aceptar una invitación con notification_service inyectado encola el correo con StaffAssignedPayload."""
+    mock_notification = MagicMock(spec=NotificationService)
+    service = InvitationService(mock_session, notification_service=mock_notification)
+    staff = _staff()
+    activity = _activity()
+    invitation = _invitation(activity=activity, staff=staff)
+
+    with patch(REPO_PATH) as mock_repo:
+        mock_repo.get_staff_by_email = AsyncMock(return_value=staff)
+        mock_repo.get_invitation_by_id = AsyncMock(return_value=invitation)
+        mock_repo.get_activity_staff_by_activity_and_staff = AsyncMock(
+            return_value=None
+        )
+        mock_repo.create_activity_staff = AsyncMock()
+        mock_repo.update_invitation_response = AsyncMock(side_effect=_update_response)
+        mock_repo.get_activity_by_id = AsyncMock(return_value=activity)
+
+        result = await service.respond_to_invitation(
+            1,
+            firebase_user,
+            InvitationRespondRequest(status="aceptada"),
+        )
+
+    assert result.status == InvitationStatus.ACCEPTED
+    mock_notification.notify_staff_assigned.assert_called_once()
+    recipients, payload = mock_notification.notify_staff_assigned.call_args.args
+    assert recipients == [
+        RecipientInfo(name="Estudiante Laborante", email="laborante@ufromail.cl")
+    ]
+    assert isinstance(payload, StaffAssignedPayload)
+    assert payload.via_call is False
+    assert payload.activity.activity_id == "act-001"

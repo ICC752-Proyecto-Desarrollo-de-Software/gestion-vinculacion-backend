@@ -128,16 +128,24 @@ class ApplicationCallService:
                     activity.id_activity,
                     exc,
                 )
-        coordinator_user = activity.coordinator.user if activity.coordinator else None
+        coordinator_user = (
+            activity.coordinator.user
+            if getattr(activity, "coordinator", None)
+            else None
+        )
         coordinator_name = None
         coordinator_email = None
         if coordinator_user is not None:
-            coordinator_name = (
-                f"{coordinator_user.user_name} {coordinator_user.user_lastname}".strip()
-            )
-            coordinator_email = coordinator_user.user_email
+            name_val = getattr(coordinator_user, "user_name", None)
+            last_val = getattr(coordinator_user, "user_lastname", None)
+            if isinstance(name_val, str) and isinstance(last_val, str):
+                coordinator_name = f"{name_val} {last_val}".strip()
+            email_val = getattr(coordinator_user, "user_email", None)
+            if isinstance(email_val, str):
+                coordinator_email = email_val
         return ActivityInfo(
             title=title,
+            activity_id=activity.id_activity,
             description=description,
             location=location,
             activity_type=activity.activity_type.value,

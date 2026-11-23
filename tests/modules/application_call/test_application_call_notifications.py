@@ -258,6 +258,7 @@ async def test_confirm_selection_notifies_only_newly_selected(
     assert recipients == [RecipientInfo(name="Laborante Uno", email="a@ufromail.cl")]
     assert isinstance(payload, StaffAssignedPayload)
     assert payload.via_call is True
+    assert payload.activity.activity_id == "act-001"
 
 
 @pytest.mark.anyio
@@ -345,6 +346,7 @@ async def test_assign_staff_directly_notifies_only_scheduled(
         notification_service.notify_staff_assigned.assert_called_once()
         _, payload = notification_service.notify_staff_assigned.call_args.args
         assert payload.via_call is False
+        assert payload.activity.activity_id == "act-001"
     else:
         notification_service.notify_staff_assigned.assert_not_called()
 

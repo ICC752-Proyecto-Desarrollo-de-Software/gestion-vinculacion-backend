@@ -101,7 +101,46 @@ class NotificationService:
             message["Reply-To"] = payload.activity.coordinator_email
         message.set_content(rendered.text)
         message.add_alternative(rendered.html, subtype="html")
+        if isinstance(payload, StaffAssignedPayload):
+            self._attach_calendar_invitation(message, payload, recipient)
         return message
+
+    def _attach_calendar_invitation(
+        self,
+        message: EmailMessage,
+        payload: StaffAssignedPayload,
+        recipient: RecipientInfo,
+    ) -> None:
+        """Adjunta la invitación RFC 5545 si es posible, sin bloquear ante excepciones."""
+        try:
+            from app.shared.calendar.services.ical_service import ICalendarService
+
+            ics_bytes = ICalendarService.build_event_ics(
+                activity_id=payload.activity.activity_id,
+                title=payload.activity.title,
+                start_datetime=payload.activity.start_datetime,
+                end_datetime=payload.activity.end_datetime,
+                description=payload.activity.description,
+                location=payload.activity.location,
+                coordinator_name=payload.activity.coordinator_name,
+                coordinator_email=payload.activity.coordinator_email,
+                staff_name=recipient.name,
+                staff_email=recipient.email,
+            )
+            message.add_attachment(
+                ics_bytes,
+                maintype="text",
+                subtype="calendar",
+                filename="invitacion.ics",
+                disposition="inline",
+                params={"method": "REQUEST", "name": "invitacion.ics"},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "No se pudo generar o adjuntar la invitación iCalendar para {}: {}",
+                recipient.email,
+                exc,
+            )
 
     async def _send_safely(self, messages: list[EmailMessage]) -> None:
         """Envía el lote; cualquier error se registra y no se propaga."""

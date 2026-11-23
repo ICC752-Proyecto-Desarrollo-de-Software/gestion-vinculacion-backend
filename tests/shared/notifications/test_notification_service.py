@@ -5,6 +5,7 @@ vacías, cabecera Reply-To opcional y resiliencia ante excepciones del emisor.
 """
 
 from datetime import datetime
+from unittest.mock import patch
 
 import pytest
 from fastapi import BackgroundTasks
@@ -12,7 +13,9 @@ from fastapi import BackgroundTasks
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
     ActivityInfo,
+    CallOpenedPayload,
     RecipientInfo,
+    StaffAssignedPayload,
 )
 from app.shared.notifications.services.notification_service import NotificationService
 from tests.conftest import FailingEmailSender, InMemoryEmailSender
@@ -134,3 +137,116 @@ async def test_enqueue_never_raises(
     service.notify_activity_cancelled([RecipientInfo(name="Ana", email="a@x.cl")], None)
 
     assert background_tasks.tasks == []
+
+
+@pytest.mark.anyio
+async def test_notify_staff_assigned_attaches_icalendar_mime_part(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que la asignación de staff adjunte la parte MIME text/calendar con method=REQUEST."""
+    background_tasks = BackgroundTasks()
+    service = NotificationService(background_tasks, memory_email_sender)
+    payload = StaffAssignedPayload(
+        activity=ActivityInfo(
+            title="Taller Robótica",
+            activity_id="act-456",
+            activity_type="Taller",
+            start_datetime=datetime(2026, 11, 10, 9, 0),
+            end_datetime=datetime(2026, 11, 10, 11, 0),
+            coordinator_email="coord@ufrontera.cl",
+            coordinator_name="Coordinador Taller",
+        ),
+        via_call=True,
+    )
+    recipients = [RecipientInfo(name="Laborante", email="laborante@ufromail.cl")]
+
+    service.notify_staff_assigned(recipients, payload)
+    await background_tasks()
+
+    assert len(memory_email_sender.sent) == 1
+    msg = memory_email_sender.sent[0]
+    # Al tener multipart/alternative y un attachment, el mensaje raíz es multipart/mixed
+    assert msg.get_content_type() == "multipart/mixed"
+
+    calendar_parts = [
+        part for part in msg.walk() if part.get_content_type() == "text/calendar"
+    ]
+    assert len(calendar_parts) == 1
+    cal_part = calendar_parts[0]
+    assert cal_part.get_param("method") == "REQUEST"
+    assert cal_part.get_filename() == "invitacion.ics"
+    assert cal_part.get_content_disposition() == "inline"
+
+    content_bytes = cal_part.get_payload(decode=True)
+    text = content_bytes.decode("utf-8")
+    assert "BEGIN:VCALENDAR" in text
+    assert "METHOD:REQUEST" in text
+    assert "UID:act-456@vinculacion.ufrontera.cl" in text
+    assert "SUMMARY:Taller Robótica" in text
+
+
+@pytest.mark.anyio
+async def test_notify_other_payloads_do_not_attach_calendar(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que notificaciones distintas a StaffAssignedPayload no adjunten text/calendar."""
+    background_tasks = BackgroundTasks()
+    service = NotificationService(background_tasks, memory_email_sender)
+    payload = CallOpenedPayload(
+        activity=ActivityInfo(
+            title="Convocatoria Abierta",
+            activity_type="Feria",
+            start_datetime=datetime(2026, 11, 10, 9, 0),
+            end_datetime=datetime(2026, 11, 10, 11, 0),
+        ),
+        degree_names=["Informática"],
+    )
+    recipients = [RecipientInfo(name="Laborante", email="laborante@ufromail.cl")]
+
+    service.notify_call_opened(recipients, payload)
+    await background_tasks()
+
+    assert len(memory_email_sender.sent) == 1
+    msg = memory_email_sender.sent[0]
+    assert msg.get_content_type() == "multipart/alternative"
+    calendar_parts = [
+        part for part in msg.walk() if part.get_content_type() == "text/calendar"
+    ]
+    assert len(calendar_parts) == 0
+
+
+@pytest.mark.anyio
+async def test_notify_staff_assigned_fallback_on_ical_error(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que si ICalendarService falla, el correo de asignación se envíe igual con texto y HTML."""
+    background_tasks = BackgroundTasks()
+    service = NotificationService(background_tasks, memory_email_sender)
+    payload = StaffAssignedPayload(
+        activity=ActivityInfo(
+            title="Taller Fallo",
+            activity_id="act-err",
+            activity_type="Taller",
+            start_datetime=datetime(2026, 11, 10, 9, 0),
+            end_datetime=datetime(2026, 11, 10, 11, 0),
+        ),
+        via_call=False,
+    )
+    recipients = [RecipientInfo(name="Laborante", email="laborante@ufromail.cl")]
+
+    with patch(
+        "app.shared.calendar.services.ical_service.ICalendarService.build_event_ics",
+        side_effect=RuntimeError("Simulated iCal error"),
+    ):
+        service.notify_staff_assigned(recipients, payload)
+        await background_tasks()
+
+    assert len(memory_email_sender.sent) == 1
+    msg = memory_email_sender.sent[0]
+    # No se adjuntó calendar, pero el correo con texto y HTML se envió intacto
+    assert msg.get_content_type() == "multipart/alternative"
+    calendar_parts = [
+        part for part in msg.walk() if part.get_content_type() == "text/calendar"
+    ]
+    assert len(calendar_parts) == 0
+    assert "Taller Fallo" in msg.as_string()
