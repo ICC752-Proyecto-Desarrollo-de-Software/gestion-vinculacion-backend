@@ -14,11 +14,13 @@ Al crear un módulo con modelos, agregar aquí el import de su paquete `models` 
 primero `app.auth.models` y luego `app.modules.<modulo>.models` en orden alfabético, cada uno con `# noqa: F401`.
 """
 
+from app.core.database.base import Base
+
+# isort: split
 import app.auth.models
 import app.modules.activities.models
 import app.modules.application_call.models
 import app.modules.certificates.models
 import app.modules.student_staff.models  # noqa: F401
-from app.core.database.base import Base
 
 __all__ = ["Base"]

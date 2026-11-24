@@ -60,6 +60,14 @@ class PaymentReportPreviewResponse(BaseModel):
 
     month: int = Field(description="Mes consultado (1-12)")
     year: int = Field(description="Año consultado")
+    start_date: date | None = Field(
+        default=None,
+        description="Fecha inicial efectiva del periodo liquidado (inclusiva)",
+    )
+    end_date: date | None = Field(
+        default=None,
+        description="Fecha de término efectiva del periodo liquidado (inclusiva)",
+    )
     total_staff: int = Field(
         description="Total de laborantes con actividades asistidas"
     )

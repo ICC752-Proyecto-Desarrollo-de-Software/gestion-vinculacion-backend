@@ -270,6 +270,92 @@ def test_payment_report_endpoint_validation_error(client: TestClient) -> None:
     assert "Mes inválido" in res.json()["detail"]
 
 
+def test_preview_payment_report_endpoint_with_custom_dates(
+    client: TestClient,
+) -> None:
+    """Verifica respuesta JSON 200 en GET /api/reports/payments con rango de fechas."""
+    p = _create_mock_participation(
+        activity_id="act-1",
+        start_dt=datetime(2026, 8, 25, 10, 0, tzinfo=SANTIAGO_TZ),
+        end_dt=datetime(2026, 8, 25, 12, 0, tzinfo=SANTIAGO_TZ),
+        hourly_payment=30000,
+        staff_id=1,
+        enrollment_number="2021001",
+        first_name="Ana",
+        last_name="Rojas",
+        degree_name="Ingeniería Civil Informática",
+    )
+
+    with patch(
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
+        new=AsyncMock(return_value=[p]),
+    ):
+        res = client.get(
+            "/api/reports/payments?month=9&year=2026&start_date=2026-08-21&end_date=2026-09-20"
+        )
+        assert res.status_code == status.HTTP_200_OK
+        data = res.json()
+        assert data["month"] == 9
+        assert data["year"] == 2026
+        assert data["start_date"] == "2026-08-21"
+        assert data["end_date"] == "2026-09-20"
+        assert data["total_staff"] == 1
+        assert data["total_hours"] == 2.0
+        assert data["total_payment_clp"] == 60000
+
+
+def test_preview_payment_report_endpoint_date_validation_errors(
+    client: TestClient,
+) -> None:
+    """Verifica que fechas incompletas o invertidas devuelvan HTTP 400 Bad Request."""
+    # Solo start_date
+    res1 = client.get("/api/reports/payments?month=9&year=2026&start_date=2026-08-21")
+    assert res1.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Debe proporcionar ambos" in res1.json()["detail"]
+
+    # start_date posterior a end_date
+    res2 = client.get(
+        "/api/reports/payments?month=9&year=2026&start_date=2026-09-25&end_date=2026-09-20"
+    )
+    assert res2.status_code == status.HTTP_400_BAD_REQUEST
+    assert "no puede ser posterior" in res2.json()["detail"]
+
+
+def test_export_payment_report_endpoint_with_custom_dates(client: TestClient) -> None:
+    """Verifica exportación streaming XLSX con rango de fechas personalizado."""
+    p = _create_mock_participation(
+        activity_id="act-1",
+        start_dt=datetime(2026, 8, 25, 10, 0, tzinfo=SANTIAGO_TZ),
+        end_dt=datetime(2026, 8, 25, 12, 0, tzinfo=SANTIAGO_TZ),
+        hourly_payment=30000,
+        staff_id=1,
+        enrollment_number="2021001",
+        first_name="Ana",
+        last_name="Rojas",
+        degree_name="Ingeniería Civil Informática",
+    )
+
+    with patch(
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
+        new=AsyncMock(return_value=[p]),
+    ):
+        res = client.get(
+            "/api/reports/payments/export?month=9&year=2026&export_type=daily&start_date=2026-08-21&end_date=2026-09-20"
+        )
+        assert res.status_code == status.HTTP_200_OK
+        assert (
+            'attachment; filename="planilla_pagos_detalle_2026_09.xlsx"'
+            in res.headers["content-disposition"]
+        )
+
+    # Validar error en exportación ante rango inválido
+    res_err = client.get(
+        "/api/reports/payments/export?month=9&year=2026&export_type=daily&start_date=2026-08-21"
+    )
+    assert res_err.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Debe proporcionar ambos" in res_err.json()["detail"]
+
+
 def test_my_kpis_endpoint_success(
     student_staff_user: FirebaseUserSchema, mock_db: AsyncMock
 ) -> None:

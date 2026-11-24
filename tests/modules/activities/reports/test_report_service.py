@@ -520,3 +520,122 @@ def test_compute_activity_payment() -> None:
         activity_hourly_payment=30000,
     )
     assert ReportService._compute_activity_payment(act5) == 0
+
+
+@pytest.mark.anyio
+async def test_get_payment_report_custom_date_range() -> None:
+    """Verifica la generación de reporte con rango de fechas personalizado (ej. 21-ago al 20-sep)."""
+    db = AsyncMock()
+    service = PaymentReportService(db)
+
+    p1 = _create_mock_participation(
+        activity_id="act-1",
+        start_dt=datetime(2026, 8, 25, 10, 0, tzinfo=SANTIAGO_TZ),
+        end_dt=datetime(2026, 8, 25, 12, 0, tzinfo=SANTIAGO_TZ),
+        hourly_payment=30000,
+        staff_id=1,
+        enrollment_number="2021001",
+        first_name="Ana",
+        last_name="Rojas",
+        degree_name="Ingeniería Civil Informática",
+    )
+
+    mock_repo = AsyncMock(return_value=[p1])
+    with patch(
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
+        new=mock_repo,
+    ):
+        report = await service.get_payment_report(
+            month=9,
+            year=2026,
+            start_date=date(2026, 8, 21),
+            end_date=date(2026, 9, 20),
+        )
+
+        assert report.month == 9
+        assert report.year == 2026
+        assert report.start_date == date(2026, 8, 21)
+        assert report.end_date == date(2026, 9, 20)
+        assert report.total_staff == 1
+        assert report.total_hours == 2.0
+        assert report.total_payment_clp == 60000
+
+        # Verifica los límites exactos pasados al repositorio
+        mock_repo.assert_awaited_once_with(
+            db,
+            datetime(2026, 8, 21, 0, 0, 0, tzinfo=SANTIAGO_TZ),
+            datetime(2026, 9, 20, 23, 59, 59, 999999, tzinfo=SANTIAGO_TZ),
+        )
+
+
+@pytest.mark.anyio
+async def test_get_payment_report_date_range_validation_errors() -> None:
+    """Verifica que combinaciones inválidas de fechas en get_payment_report lancen HTTP 400."""
+    db = AsyncMock()
+    service = PaymentReportService(db)
+
+    # Solo start_date
+    with pytest.raises(HTTPException) as exc_single_start:
+        await service.get_payment_report(
+            month=9, year=2026, start_date=date(2026, 8, 21), end_date=None
+        )
+    assert exc_single_start.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Debe proporcionar ambos" in exc_single_start.value.detail
+
+    # Solo end_date
+    with pytest.raises(HTTPException) as exc_single_end:
+        await service.get_payment_report(
+            month=9, year=2026, start_date=None, end_date=date(2026, 9, 20)
+        )
+    assert exc_single_end.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Debe proporcionar ambos" in exc_single_end.value.detail
+
+    # start_date posterior a end_date
+    with pytest.raises(HTTPException) as exc_inverted:
+        await service.get_payment_report(
+            month=9,
+            year=2026,
+            start_date=date(2026, 9, 25),
+            end_date=date(2026, 9, 20),
+        )
+    assert exc_inverted.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert "no puede ser posterior" in exc_inverted.value.detail
+
+
+@pytest.mark.anyio
+async def test_export_payment_report_excel_custom_date_range() -> None:
+    """Verifica la exportación en Excel con parámetros de rango de fecha personalizados."""
+    db = AsyncMock()
+    service = PaymentReportService(db)
+
+    p = _create_mock_participation(
+        activity_id="act-1",
+        start_dt=datetime(2026, 8, 25, 10, 0, tzinfo=SANTIAGO_TZ),
+        end_dt=datetime(2026, 8, 25, 12, 0, tzinfo=SANTIAGO_TZ),
+        hourly_payment=30000,
+        staff_id=1,
+        enrollment_number="2021001",
+        first_name="Ana",
+        last_name="Rojas",
+        degree_name="Ingeniería Civil Informática",
+    )
+
+    mock_repo = AsyncMock(return_value=[p])
+    with patch(
+        "app.modules.activities.repositories.report_repository.get_monthly_attended_staff",
+        new=mock_repo,
+    ):
+        buffer, filename = await service.export_payment_report_excel(
+            month=9,
+            year=2026,
+            export_type=PaymentReportExportType.DAILY,
+            start_date=date(2026, 8, 21),
+            end_date=date(2026, 9, 20),
+        )
+        assert filename == "planilla_pagos_detalle_2026_09.xlsx"
+        assert zipfile.is_zipfile(buffer)
+        mock_repo.assert_awaited_once_with(
+            db,
+            datetime(2026, 8, 21, 0, 0, 0, tzinfo=SANTIAGO_TZ),
+            datetime(2026, 9, 20, 23, 59, 59, 999999, tzinfo=SANTIAGO_TZ),
+        )

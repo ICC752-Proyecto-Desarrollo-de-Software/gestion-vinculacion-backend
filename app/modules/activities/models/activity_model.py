@@ -12,8 +12,6 @@ from typing import TYPE_CHECKING
 from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.database.base import Base
-
 if TYPE_CHECKING:
     from app.auth.models.coordinator_model import Coordinator
 
@@ -35,6 +33,13 @@ class ActivityStatus(StrEnum):
     SCHEDULED = "programada"
     FINISHED = "finalizada"
     CANCELLED = "cancelada"
+
+
+# isort: split
+try:
+    from app.models import Base
+except ImportError:
+    from app.core.database.base import Base
 
 
 class Activity(Base):
