@@ -2,7 +2,7 @@ import html
 import re
 from datetime import datetime
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 _LINE_BREAK_TAGS = re.compile(r"<br\s*/?>|</p\s*>", re.IGNORECASE)
 _TAGS = re.compile(r"<[^>]+>")
@@ -46,6 +46,7 @@ class ActivityInfo(BaseModel):
     """Datos planos de la actividad que se incluyen en los correos."""
 
     title: str
+    activity_id: str | None = None
     description: str = ""
     location: str = ""
     activity_type: str
@@ -54,6 +55,7 @@ class ActivityInfo(BaseModel):
     hourly_payment: int | None = None
     coordinator_name: str | None = None
     coordinator_email: str | None = None
+    sequence: int = Field(default=0, ge=0)
 
     @field_validator("description", mode="before")
     @classmethod

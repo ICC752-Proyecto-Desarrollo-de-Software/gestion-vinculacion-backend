@@ -101,7 +101,62 @@ class NotificationService:
             message["Reply-To"] = payload.activity.coordinator_email
         message.set_content(rendered.text)
         message.add_alternative(rendered.html, subtype="html")
+        if isinstance(payload, StaffAssignedPayload):
+            self._attach_calendar_invitation(message, payload, recipient)
         return message
+
+    def _attach_calendar_invitation(
+        self,
+        message: EmailMessage,
+        payload: StaffAssignedPayload,
+        recipient: RecipientInfo,
+    ) -> None:
+        """Adjunta la invitación RFC 5545 si es posible, sin bloquear ante excepciones."""
+        try:
+            from app.shared.calendar.services.ical_service import ICalendarService
+
+            coord_email = (payload.activity.coordinator_email or "").strip() or None
+            coord_name = (payload.activity.coordinator_name or "").strip() or None
+            smtp_user = (settings.SMTP_USER or "").strip() or None
+            organizer_email = coord_email or smtp_user
+            organizer_name = coord_name or (
+                (settings.MAIL_FROM_NAME or "").strip() or None
+                if not coord_email and smtp_user
+                else None
+            )
+
+            ics_bytes = ICalendarService.build_event_ics(
+                activity_id=payload.activity.activity_id,
+                title=payload.activity.title,
+                start_datetime=payload.activity.start_datetime,
+                end_datetime=payload.activity.end_datetime,
+                description=payload.activity.description,
+                location=payload.activity.location,
+                coordinator_name=organizer_name,
+                coordinator_email=organizer_email,
+                staff_name=recipient.name,
+                staff_email=recipient.email,
+                method="PUBLISH",
+                sequence=payload.activity.sequence,
+            )
+            message.add_attachment(
+                ics_bytes,
+                maintype="text",
+                subtype="calendar",
+                filename="invitacion.ics",
+                disposition="inline",
+                params={
+                    "method": "PUBLISH",
+                    "name": "invitacion.ics",
+                    "charset": "UTF-8",
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "No se pudo generar o adjuntar la invitación iCalendar para {}: {}",
+                recipient.email,
+                exc,
+            )
 
     async def _send_safely(self, messages: list[EmailMessage]) -> None:
         """Envía el lote; cualquier error se registra y no se propaga."""

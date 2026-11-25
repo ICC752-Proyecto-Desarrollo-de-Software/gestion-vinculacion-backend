@@ -211,6 +211,7 @@ def _build_activity_info(response: ActivityResponse) -> ActivityInfo:
     """
     return ActivityInfo(
         title=response.title,
+        activity_id=response.id_activity,
         description=response.description,
         location=response.location,
         activity_type=response.activity_type.value,

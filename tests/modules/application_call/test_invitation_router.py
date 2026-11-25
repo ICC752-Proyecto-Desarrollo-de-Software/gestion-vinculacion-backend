@@ -189,6 +189,8 @@ def test_respond_to_invitation_success(
 
         assert response.status_code == 200
         assert response.json()["status"] == "aceptada"
+        assert mock_service.call_args.kwargs.get("calendar_service") is not None
+        assert mock_service.call_args.kwargs.get("notification_service") is not None
         args = mock_service.return_value.respond_to_invitation.await_args.args
         assert args[0] == 1
         assert args[1] is student_user

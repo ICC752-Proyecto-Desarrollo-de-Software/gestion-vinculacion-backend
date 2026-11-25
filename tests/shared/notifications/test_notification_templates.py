@@ -20,6 +20,7 @@ from app.shared.notifications.schemas.notification_schema import (
 )
 from app.shared.notifications.services.template_renderer_service import (
     TemplateRenderer,
+    build_google_calendar_url,
     format_clp,
     format_date_es,
     format_datetime_es,
@@ -139,7 +140,47 @@ def test_render_each_notification_type(
         assert "Feria Científica" in body
         assert "Gimnasio" in body
         assert all(extra in body for extra in expected_extras)
-    assert "calendar.google.com" not in out.html
+    if isinstance(payload, StaffAssignedPayload):
+        assert "calendar.google.com" in out.html
+        assert "calendar.google.com" in out.text
+        assert "Añadir a Google Calendar" in out.html
+        assert "Añadir a Google Calendar" in out.text
+    else:
+        assert "calendar.google.com" not in out.html
+
+
+def test_build_google_calendar_url_encodes_parameters() -> None:
+    """Verifica que la URL generada para Google Calendar contenga los parámetros y codificación correctos."""
+    act = _activity(
+        title="Taller de Robótica & IA",
+        description="Descripción con caracteres especiales: & = ? /",
+        location="Laboratorio L-102",
+        start_datetime=datetime(2026, 11, 10, 12, 0, tzinfo=UTC),
+        end_datetime=datetime(2026, 11, 10, 15, 0, tzinfo=UTC),
+    )
+    url = build_google_calendar_url(act)
+    assert url.startswith("https://calendar.google.com/calendar/render?")
+    assert "action=TEMPLATE" in url
+    assert "dates=20261110T120000Z%2F20261110T150000Z" in url
+    assert "text=Taller+de+Rob%C3%B3tica+%26+IA" in url
+    assert "Laboratorio+L-102" in url
+
+
+def test_staff_assigned_template_renders_calendar_cta() -> None:
+    """Verifica que las plantillas HTML y TXT de asignación incluyan el enlace CTA para agregar a Calendar."""
+    act = _activity()
+    payload = StaffAssignedPayload(activity=act, via_call=True)
+    out = TemplateRenderer(INVITATIONS_URL).render(
+        payload, RecipientInfo(name="Ana Pérez", email="ana@ufromail.cl")
+    )
+    # En HTML debe haber un botón con estilo y enlace a calendar.google.com
+    assert 'href="https://calendar.google.com/calendar/render?' in out.html
+    assert "Añadir a Google Calendar" in out.html
+    # En texto plano debe aparecer la URL completa
+    assert (
+        "Añadir a Google Calendar: https://calendar.google.com/calendar/render?"
+        in out.text
+    )
 
 
 def test_payment_and_coordinator_are_shown_only_when_present() -> None:
