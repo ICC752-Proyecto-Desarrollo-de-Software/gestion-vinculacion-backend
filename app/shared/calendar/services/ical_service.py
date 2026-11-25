@@ -1,21 +1,33 @@
-"""Servicio desacoplado para la generación de objetos iCalendar (RFC 5545).
+"""Servicio desacoplado para la generación de objetos iCalendar (RFC 5545 / 5546 / 6868).
 
-Provee la construcción determinista y pura de buffers `.ics` para eventos VEVENT
-utilizados en invitaciones y notificaciones de calendario, sin dependencias de base de datos.
+Provee la construcción pura de buffers `.ics` para eventos VEVENT utilizados en
+invitaciones y notificaciones de calendario, sin dependencias de base de datos.
+La salida es determinista cuando `activity_id` y `dtstamp` se entregan de forma
+explícita; en caso contrario se generan `uuid4()` y `datetime.now(UTC)`.
 """
 
 import uuid
 from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
+from typing import Literal
 
-SANTIAGO_TZ = ZoneInfo("America/Santiago")
+from app.shared.time_utils import ensure_santiago
+
+CalendarMethod = Literal["PUBLISH", "REQUEST"]
 
 
 def _to_utc_str(dt: datetime) -> str:
     """Convierte un datetime a cadena UTC en formato RFC 5545 (YYYYMMDDTHHMMSSZ)."""
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=SANTIAGO_TZ)
-    return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return ensure_santiago(dt).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _strip_crlf(value: str, replacement: str = "") -> str:
+    """Neutraliza saltos CR/LF para prevenir inyección de líneas en iCalendar."""
+    return (
+        value.replace("\r\n", replacement)
+        .replace("\r", replacement)
+        .replace("\n", replacement)
+        .strip()
+    )
 
 
 def _escape_text(value: str) -> str:
@@ -27,6 +39,14 @@ def _escape_text(value: str) -> str:
     escaped = escaped.replace(",", r"\,")
     escaped = escaped.replace("\r\n", r"\n").replace("\r", r"\n").replace("\n", r"\n")
     return escaped
+
+
+def _escape_param_value(value: str) -> str:
+    """Escapa valores de parámetros entrecomillados según RFC 6868 §3.1."""
+    escaped = value.strip()
+    escaped = escaped.replace("^", "^^")
+    escaped = escaped.replace("\r\n", "^n").replace("\n", "^n").replace("\r", "")
+    return escaped.replace('"', "^'")
 
 
 def _fold_line(line: str, max_octets: int = 75) -> str:
@@ -75,8 +95,13 @@ class ICalendarService:
         staff_name: str | None = None,
         staff_email: str | None = None,
         dtstamp: datetime | None = None,
+        method: CalendarMethod = "PUBLISH",
+        sequence: int = 0,
     ) -> bytes:
         """Construye un buffer `.ics` RFC 5545 con un componente VEVENT.
+
+        La salida es determinista únicamente si `activity_id` y `dtstamp` se entregan
+        explícitamente; si faltan, se generan `uuid4()` y `datetime.now(UTC)`.
 
         Args:
             activity_id: Identificador de la actividad para el UID.
@@ -90,9 +115,14 @@ class ICalendarService:
             staff_name: Nombre del participante/laborante.
             staff_email: Correo electrónico del participante.
             dtstamp: Timestamp de generación del evento (por defecto ahora UTC).
+            method: Método iTIP del calendario (`PUBLISH` por defecto o `REQUEST`).
+            sequence: Número de secuencia del evento (`>= 0`).
 
         Returns:
             bytes: Contenido iCalendar codificado en UTF-8 con saltos CRLF.
+
+        Raises:
+            ValueError: Si `sequence < 0` o si `method == "REQUEST"` sin `coordinator_email`.
         """
         lines = cls._build_calendar_lines(
             activity_id=activity_id,
@@ -106,6 +136,8 @@ class ICalendarService:
             staff_name=staff_name,
             staff_email=staff_email,
             dtstamp=dtstamp,
+            method=method,
+            sequence=sequence,
         )
         folded = [_fold_line(line) for line in lines]
         return ("\r\n".join(folded) + "\r\n").encode("utf-8")
@@ -125,54 +157,59 @@ class ICalendarService:
         staff_name: str | None,
         staff_email: str | None,
         dtstamp: datetime | None,
+        method: CalendarMethod = "PUBLISH",
+        sequence: int = 0,
     ) -> list[str]:
-        """Ensambla las líneas canónicas sin plegar de VCALENDAR y VEVENT."""
-        stamp_str = _to_utc_str(dtstamp or datetime.now(UTC))
-        start_str = _to_utc_str(start_datetime)
-        end_str = _to_utc_str(end_datetime)
-        uid_val = activity_id or str(uuid.uuid4())
-        clean_title = title.replace("\r", " ").replace("\n", " ").strip()
-
+        """Valida entradas y ensambla las líneas sin plegar de VCALENDAR y VEVENT."""
+        if sequence < 0:
+            raise ValueError("El valor de sequence debe ser mayor o igual a 0.")
+        clean_coord_email = _strip_crlf(coordinator_email) if coordinator_email else ""
+        if method == "REQUEST" and not clean_coord_email:
+            raise ValueError(
+                "coordinator_email es obligatorio cuando method es 'REQUEST'."
+            )
+        clean_staff_email = _strip_crlf(staff_email) if staff_email else ""
+        uid_val = (_strip_crlf(activity_id) if activity_id else "") or str(uuid.uuid4())
+        clean_title = _strip_crlf(title, " ")
         lines = [
             "BEGIN:VCALENDAR",
             "PRODID:-//UFRO//Gestion Vinculacion Temprana//ES",
             "VERSION:2.0",
             "CALSCALE:GREGORIAN",
-            "METHOD:REQUEST",
+            f"METHOD:{method}",
             "BEGIN:VEVENT",
             f"UID:{uid_val}@vinculacion.ufrontera.cl",
-            f"DTSTAMP:{stamp_str}",
-            f"DTSTART:{start_str}",
-            f"DTEND:{end_str}",
+            f"DTSTAMP:{_to_utc_str(dtstamp or datetime.now(UTC))}",
+            f"DTSTART:{_to_utc_str(start_datetime)}",
+            f"DTEND:{_to_utc_str(end_datetime)}",
             "STATUS:CONFIRMED",
-            "SEQUENCE:0",
+            f"SEQUENCE:{sequence}",
             f"SUMMARY:{_escape_text(clean_title)}",
         ]
         if description:
             lines.append(f"DESCRIPTION:{_escape_text(description)}")
-        if location:
-            clean_location = location.replace("\r", " ").replace("\n", " ").strip()
+        if clean_location := (_strip_crlf(location, " ") if location else ""):
             lines.append(f"LOCATION:{_escape_text(clean_location)}")
-        if coordinator_email:
-            lines.append(cls._format_organizer(coordinator_name, coordinator_email))
-        if staff_email:
-            lines.append(cls._format_attendee(staff_name, staff_email))
+        if clean_coord_email:
+            lines.append(cls._format_organizer(coordinator_name, clean_coord_email))
+        if clean_staff_email:
+            lines.append(cls._format_attendee(staff_name, clean_staff_email))
         lines.extend(["END:VEVENT", "END:VCALENDAR"])
         return lines
 
     @staticmethod
     def _format_organizer(name: str | None, email: str) -> str:
         """Formatea la cabecera ORGANIZER."""
-        if name:
-            clean_name = name.replace('"', "").strip()
-            return f'ORGANIZER;CN="{clean_name}":mailto:{email.strip()}'
-        return f"ORGANIZER:mailto:{email.strip()}"
+        clean_name = _escape_param_value(name) if name else ""
+        if clean_name:
+            return f'ORGANIZER;CN="{clean_name}":mailto:{email}'
+        return f"ORGANIZER:mailto:{email}"
 
     @staticmethod
     def _format_attendee(name: str | None, email: str) -> str:
         """Formatea la cabecera ATTENDEE para el participante."""
-        base = "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED"
-        if name:
-            clean_name = name.replace('"', "").strip()
-            return f'{base};CN="{clean_name}":mailto:{email.strip()}'
-        return f"{base}:mailto:{email.strip()}"
+        base = "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT"
+        clean_name = _escape_param_value(name) if name else ""
+        if clean_name:
+            return f'{base};CN="{clean_name}":mailto:{email}'
+        return f"{base}:mailto:{email}"
