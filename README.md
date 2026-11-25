@@ -24,7 +24,7 @@ Para detalles profundos sobre el diseño del sistema, diagramas C4 y subsistemas
 
 - **Gestión Integral de Actividades:** Creación, reprogramación, cálculo de estados efectivos, registro de asistencias y exportación de liquidaciones de pago en Excel.
 - **Convocatorias y Asignaciones de Staff:** Flujo completo de apertura de convocatorias, postulación por orden de llegada, selección transaccional e invitaciones directas a laborantes.
-- **Sincronización con Google Calendar:** Integración con la API de Google Calendar mediante cuenta de servicio, webhook bidireccional y despacho de invitaciones estándar iCalendar (RFC 5545 / `.ics`) a las casillas institucionales de los laborantes sin requerir Domain-Wide Delegation (DWD).
+- **Sincronización con Google Calendar:** Integración con la API de Google Calendar mediante cuenta de servicio con sincronización saliente desde el backend, webhook push receptor unidireccional (reconciliación Google Calendar -> PostgreSQL) y despacho de invitaciones estándar iCalendar (RFC 5545 / `.ics`) a las casillas institucionales de los laborantes sin requerir Domain-Wide Delegation (DWD).
 - **Notificaciones Transaccionales:** Emisión asíncrona de correos con plantillas HTML/texto (Jinja2) y reintentos ante fallos SMTP transitorios vía `aiosmtplib`.
 - **Autenticación Federada:** Verificación de tokens JWT mediante Firebase Admin SDK y resolución automática de roles en base de datos local según dominio institucional (`@ufrontera.cl` para coordinadores, `@ufromail.cl` para laborantes).
 
@@ -57,9 +57,9 @@ routers → services → repositories → models
 | Módulo / Paquete | Capas y Rutas | Responsabilidad Principal |
 | :--- | :--- | :--- |
 | **`app/auth/`** | `/api/auth/` | Autenticación, resolución de usuario por correo único, guards (`coordinator_guard`, `student_staff_guard`) y roles. |
-| **`app/modules/activities/`** | `/api/activities/` | CRUD de actividades, registro de asistencia, reportes de pago y exportación a planilla Excel. |
-| **`app/modules/application_call/`** | `/api/application-calls/`, `/api/invitations/` | Gestión de convocatorias, postulaciones, asignación directa y respuesta a invitaciones directas. |
-| **`app/modules/student_staff/`** | `/api/student-staff/` | Perfil de laborantes, catálogo académico (facultades, carreras) y gestión de disponibilidad horaria. |
+| **`app/modules/activities/`** | `/api/activities/`, `/api/reports/` | CRUD de actividades, registro de asistencia, reportes de pago, KPIs y exportación a planilla Excel. |
+| **`app/modules/application_call/`** | `/api/application-call/`, `/api/application-call/invitations/` | Gestión de convocatorias, postulaciones, asignación directa y respuesta a invitaciones directas. |
+| **`app/modules/student_staff/`** | `/api/student-staff/`, `/api/academic/` | Perfil de laborantes, catálogo académico (facultades, carreras) y gestión de disponibilidad horaria. |
 | **`app/shared/calendar/`** | `/api/calendar/` | Sincronización con Google Calendar, webhook push de eventos, scheduler de renovación y motor iCalendar RFC 5545 (`ICalendarService`). |
 | **`app/shared/notifications/`** | Interno | Renderizado de plantillas Jinja2, composición MIME multipart con adjunto `.ics` y envío SMTP en segundo plano (`NotificationService`). |
 | **`app/shared/document_generation/`** | Interno | Generación programática de planillas Excel (.xlsx) con `openpyxl`. |
@@ -151,10 +151,14 @@ docker compose run --rm api python scripts/seed_faculties_degrees.py
 
 | Variable | Requerida | Valor por Defecto | Descripción |
 | :--- | :---: | :--- | :--- |
-| `DATABASE_URL` | Sí | `postgresql+asyncpg://...` | Cadena de conexión asíncrona a PostgreSQL. |
-| `FIREBASE_CREDENTIALS_PATH` | Sí | `firebase-adminsdk.json` | Ruta local del archivo de credenciales de Firebase. |
-| `COORDINATOR_VALID_EMAIL` | Sí | `ufrontera.cl` | Dominio institucional requerido para el rol de coordinador. |
-| `STUDENT_STAFF_VALID_EMAIL` | Sí | `ufromail.cl` | Dominio institucional requerido para el rol de laborante. |
+| `POSTGRES_USER` | No | `postgres` | Usuario de conexión a PostgreSQL (requerido en `.env` para Docker Compose). |
+| `POSTGRES_PASSWORD` | No | `postgres` | Contraseña del usuario de PostgreSQL (requerida en `.env` para Docker Compose). |
+| `POSTGRES_DB` | No | `gestion_vinculacion_db` | Nombre de la base de datos PostgreSQL (requerido en `.env` para Docker Compose). |
+| `POSTGRES_HOST` | No | `localhost` | Host del servidor PostgreSQL (`db` dentro de Docker Compose). |
+| `POSTGRES_PORT` | No | `5432` | Puerto de conexión a PostgreSQL. |
+| `FIREBASE_CREDENTIALS_PATH` | Sí | `./firebase-adminsdk.json` | Ruta local del archivo de credenciales de Firebase. |
+| `COORDINATOR_VALID_EMAIL` | No | `@ufrontera.cl` | Dominio institucional requerido para el rol de coordinador. |
+| `STUDENT_STAFF_VALID_EMAIL` | No | `@ufromail.cl` | Dominio institucional requerido para el rol de laborante. |
 | `GOOGLE_CALENDAR_ID` | No | `primary` | Identificador del Google Calendar gestionado por la Service Account. |
 | `SMTP_HOST` / `SMTP_PORT` | No | `smtp.gmail.com:587` | Parámetros del servidor SMTP para notificaciones por correo. |
 | `FRONTEND_URL` | No | `http://localhost:3000` | URL base del cliente web (empleada para enlaces en correos). |

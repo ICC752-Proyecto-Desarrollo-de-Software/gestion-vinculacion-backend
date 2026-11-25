@@ -44,7 +44,7 @@ flowchart TD
         Firebase["Firebase Authentication<br/>(OAuth2 / Google)"]
         GCalendar["Google Calendar API<br/>(Service Account)"]
         SMTP["Servidor SMTP UFRO<br/>(aiosmtplib / TLS)"]
-        Postgres[("Base de Datos<br/>PostgreSQL 16")]
+        Postgres[("Base de Datos<br/>PostgreSQL 18")]
     end
 
     Coord -->|"Interactúa con actividades y convocatorias"| Frontend
@@ -69,31 +69,31 @@ El diseño interno del backend es **modular orientado a dominios** y organizado 
 flowchart LR
     subgraph Routers ["Capa Routers (app/api/router.py)"]
         R_Auth["/api/auth"]
-        R_Act["/api/activities"]
-        R_App["/api/application-calls<br/>/api/invitations"]
-        R_Staff["/api/student-staff"]
+        R_Act["/api/activities<br/>/api/reports"]
+        R_App["/api/application-call<br/>/api/application-call/invitations"]
+        R_Staff["/api/student-staff<br/>/api/academic"]
         R_Cal["/api/calendar"]
     end
 
     subgraph Services ["Capa de Servicios de Negocio"]
         S_Auth["AuthService / UserService"]
-        S_Act["ActivityService / AttendanceService / ReportService"]
+        S_Act["ActivityService / AttendanceService / ReportService<br/>ActivitySyncService / ActivityStatusScheduler"]
         S_App["ApplicationCallService / InvitationService"]
-        S_Staff["StudentStaffService / AvailabilityService"]
-        S_Cal["CalendarService / CalendarSyncService"]
+        S_Staff["StaffService / ScheduleService / AcademicService<br/>(availability.py: utilidades de intervalos)"]
+        S_Cal["CalendarService / CalendarSyncService<br/>CalendarWatchScheduler"]
         S_Notif["NotificationService / TemplateRenderer"]
         S_ICal["ICalendarService (RFC 5545)"]
     end
 
     subgraph Repositories ["Capa de Repositorios (SQLAlchemy)"]
         Repo_Auth["AuthRepository"]
-        Repo_Act["ActivityRepository / AttendanceRepository"]
+        Repo_Act["ActivityRepository / AttendanceRepository / report_repository"]
         Repo_App["ApplicationCallRepository"]
-        Repo_Staff["StudentStaffRepository / ScheduleRepository"]
+        Repo_Staff["StudentStaffRepository / ScheduleRepository / AcademicRepository"]
     end
 
     subgraph Persistence ["Persistencia Relacional"]
-        DB[("PostgreSQL 16<br/>(asyncpg)")]
+        DB[("PostgreSQL 18<br/>(asyncpg)")]
     end
 
     R_Auth --> S_Auth
@@ -144,17 +144,17 @@ routers → services → repositories → models
 3. **Resolución de Usuario Local:**
    - Si el dominio del correo coincide con `COORDINATOR_VALID_EMAIL` (`@ufrontera.cl`), el usuario debe estar previamente registrado en la tabla `coordinators`; en caso contrario se deniega con HTTP 403.
    - Si el dominio coincide con `STUDENT_STAFF_VALID_EMAIL` (`@ufromail.cl`), el usuario se aprovisiona automáticamente en `users` en su primer inicio de sesión con rol `laborante`.
-4. **Guards de Seguridad:**
-   - `auth_guard`: Requiere cualquier usuario autenticado válido.
-   - `coordinator_guard`: Exige rol `coordinador` o `administrador`.
-   - `student_staff_guard`: Exige rol `laborante`.
+4. **Guards de Seguridad (`app/auth/guards/auth_guard.py`):**
+   - `auth_guard`: Valida el token JWT de Firebase (firma y revocación) sin consultar la base de datos local.
+   - `coordinator_guard`: Verifica en la base de datos local que el usuario exista y tenga rol `coordinador` / `coordinacion` o perfil asociado en `coordinators` (no acepta `administrador`).
+   - `student_staff_guard`: Verifica en la base de datos local que el usuario exista y tenga rol `laborante`.
 
 ### 5.2 Google Calendar e Invitaciones a Staff sin DWD
 1. **Integración con Google Calendar API:** El backend interactúa con el Google Calendar central del coordinador mediante una `Service Account` de Google Cloud.
 2. **Problema de Domain-Wide Delegation (DWD):** La cuenta de servicio carece de permisos de delegación en todo el dominio institucional de la universidad (`admin.google.com`). Intentar insertar a los laborantes directamente como `attendees` desde la Service Account es rechazado por la API de Google.
 3. **Mecanismo Desacoplado de Invitación:**
-   - **Motor iCalendar RFC 5545 (`ICalendarService`):** Cuando un staff es asignado a una actividad (vía convocatoria, selección o invitación directa), se genera un archivo `.ics` estándar con `METHOD:REQUEST`, `STATUS:CONFIRMED` y `UID:{activity_id}@vinculacion.ufrontera.cl`.
-   - **MIME Multipart Inline:** `NotificationService` adjunta el buffer `.ics` con cabecera `Content-Type: text/calendar; method=REQUEST`. Al recibirse en la casilla `@ufromail.cl`, Gmail reconoce interactivamente el evento y permite agregarlo al calendario personal del estudiante en 1 clic.
+   - **Motor iCalendar RFC 5545 / RFC 5546 (`ICalendarService`):** Cuando un staff es asignado a una actividad (vía convocatoria, selección o invitación directa), se genera un archivo `.ics` estándar con `METHOD:PUBLISH`, `STATUS:CONFIRMED`, `UID:{activity_id}@vinculacion.ufrontera.cl` y cabecera `ATTENDEE` (`CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT`, sin atributos `PARTSTAT` ni `RSVP`).
+   - **MIME Multipart Inline:** `NotificationService` adjunta el buffer `.ics` con cabecera `Content-Type: text/calendar; charset="UTF-8"; method="PUBLISH"` (y parámetro `name="invitacion.ics"`). Al recibirse en la casilla `@ufromail.cl`, el cliente de correo reconoce el evento publicado y permite agregarlo al calendario personal del estudiante.
    - **Deep-Link de Respaldo:** En la plantilla de correo se incorpora un botón con URL de plantilla web (`https://calendar.google.com/calendar/render?action=TEMPLATE&...`) para clientes que no procesen adjuntos iCalendar.
    - **Privacidad Preservada:** El calendario global del coordinador nunca se expone ni se comparte masivamente con los estudiantes.
 
@@ -170,9 +170,10 @@ routers → services → repositories → models
 
 ### 5.4 Ciclo de Vida de la Aplicación (Lifespan de FastAPI)
 Al iniciar el servidor en `app/main.py`:
-- Se inicializa el motor de base de datos y se verifica conectividad.
-- Se arranca el programador en segundo plano `calendar_watch_scheduler`, encargado de renovar periódicamente el canal de notificación push (webhook) con Google Calendar antes de su expiración.
-- Al apagar el servidor, se detienen limpiamente los schedulers y se cierran las conexiones del pool de SQLAlchemy.
+- Se inicializa Firebase Admin SDK mediante `initialize_firebase()`.
+- Se arranca el programador en segundo plano `calendar_watch_scheduler`, encargado de suscribir y renovar periódicamente el canal de notificación push (webhook) con Google Calendar antes de su expiración (cuando `GOOGLE_CALENDAR_WEBHOOK_URL` está configurado).
+- Se arranca el programador en segundo plano `activity_status_scheduler`, encargado de sincronizar periódicamente la transición a estado `finalizada` de las actividades cuya fecha de término ha expirado.
+- Al apagar el servidor, se detienen limpiamente ambos schedulers (`activity_status_scheduler.stop()` y `calendar_watch_scheduler.stop()`).
 
 ---
 
