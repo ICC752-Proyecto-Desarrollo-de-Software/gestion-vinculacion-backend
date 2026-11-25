@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from app.auth.routers.auth_router import router as auth_router
 from app.modules.activities import activities_router, report_router
 from app.modules.application_call import application_call_router, invitation_router
+from app.modules.certificates import certificates_router
 from app.modules.student_staff import (
     academic_router,
     schedule_router,
@@ -28,6 +29,7 @@ api_router.include_router(academic_router)
 api_router.include_router(activities_router)
 api_router.include_router(invitation_router)
 api_router.include_router(application_call_router)
+api_router.include_router(certificates_router)
 api_router.include_router(report_router)
 api_router.include_router(schedule_router)
 api_router.include_router(student_staff_router)

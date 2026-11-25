@@ -20,6 +20,7 @@ from app.core.database.base import Base
 import app.auth.models
 import app.modules.activities.models
 import app.modules.application_call.models
+import app.modules.certificates.models
 import app.modules.student_staff.models  # noqa: F401
 
 __all__ = ["Base"]
