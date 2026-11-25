@@ -37,8 +37,8 @@ def _make_fake_staff(
         staff_enrollment_number="21345678923",
         staff_status=status,
         user=SimpleNamespace(
-            user_name="Agustín",
-            user_lastname="Raposo",
+            user_name="Juan",
+            user_lastname="Pérez",
             user_email=email,
         ),
         degree=SimpleNamespace(degree_name="Ingeniería Civil Informática"),
