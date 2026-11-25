@@ -115,6 +115,16 @@ class NotificationService:
         try:
             from app.shared.calendar.services.ical_service import ICalendarService
 
+            coord_email = (payload.activity.coordinator_email or "").strip() or None
+            coord_name = (payload.activity.coordinator_name or "").strip() or None
+            smtp_user = (settings.SMTP_USER or "").strip() or None
+            organizer_email = coord_email or smtp_user
+            organizer_name = coord_name or (
+                (settings.MAIL_FROM_NAME or "").strip() or None
+                if not coord_email and smtp_user
+                else None
+            )
+
             ics_bytes = ICalendarService.build_event_ics(
                 activity_id=payload.activity.activity_id,
                 title=payload.activity.title,
@@ -122,10 +132,12 @@ class NotificationService:
                 end_datetime=payload.activity.end_datetime,
                 description=payload.activity.description,
                 location=payload.activity.location,
-                coordinator_name=payload.activity.coordinator_name,
-                coordinator_email=payload.activity.coordinator_email,
+                coordinator_name=organizer_name,
+                coordinator_email=organizer_email,
                 staff_name=recipient.name,
                 staff_email=recipient.email,
+                method="PUBLISH",
+                sequence=payload.activity.sequence,
             )
             message.add_attachment(
                 ics_bytes,
@@ -133,7 +145,11 @@ class NotificationService:
                 subtype="calendar",
                 filename="invitacion.ics",
                 disposition="inline",
-                params={"method": "REQUEST", "name": "invitacion.ics"},
+                params={
+                    "method": "PUBLISH",
+                    "name": "invitacion.ics",
+                    "charset": "UTF-8",
+                },
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(

@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlencode
-from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
@@ -18,8 +17,8 @@ from app.shared.notifications.schemas.notification_schema import (
     RecipientInfo,
     StaffAssignedPayload,
 )
+from app.shared.time_utils import ensure_santiago
 
-SANTIAGO_TZ = ZoneInfo("America/Santiago")
 _WEEKDAYS = [
     "lunes",
     "martes",
@@ -54,22 +53,15 @@ class RenderedEmail:
     text: str
 
 
-def _to_santiago(value: datetime) -> datetime:
-    """Convierte a hora de Santiago; un datetime sin zona se asume en esa zona."""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=SANTIAGO_TZ)
-    return value.astimezone(SANTIAGO_TZ)
-
-
 def format_date_es(value: datetime) -> str:
     """Formatea la fecha en español, p. ej. "10 de noviembre de 2026"."""
-    local = _to_santiago(value)
+    local = ensure_santiago(value)
     return f"{local.day} de {_MONTHS[local.month - 1]} de {local.year}"
 
 
 def format_datetime_es(value: datetime) -> str:
     """Formatea fecha y hora en español, p. ej. "martes 10 de noviembre de 2026, 09:00"."""
-    local = _to_santiago(value)
+    local = ensure_santiago(value)
     weekday = _WEEKDAYS[local.weekday()]
     return f"{weekday} {format_date_es(local)}, {local:%H:%M}"
 
@@ -86,9 +78,7 @@ def sanitize_header(value: str) -> str:
 
 def _format_utc_calendar_date(value: datetime) -> str:
     """Convierte un datetime a cadena UTC en formato YYYYMMDDTHHMMSSZ."""
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=SANTIAGO_TZ)
-    return value.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return ensure_santiago(value).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def build_google_calendar_url(activity: ActivityInfo) -> str:

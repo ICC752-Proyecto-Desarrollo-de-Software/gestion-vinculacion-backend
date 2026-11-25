@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import BackgroundTasks
 
+from app.core.config import settings
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
     ActivityInfo,
@@ -143,7 +144,7 @@ async def test_enqueue_never_raises(
 async def test_notify_staff_assigned_attaches_icalendar_mime_part(
     memory_email_sender: InMemoryEmailSender,
 ) -> None:
-    """Valida que la asignación de staff adjunte la parte MIME text/calendar con method=REQUEST."""
+    """Valida que la asignación de staff adjunte la parte MIME text/calendar con method=PUBLISH."""
     background_tasks = BackgroundTasks()
     service = NotificationService(background_tasks, memory_email_sender)
     payload = StaffAssignedPayload(
@@ -173,14 +174,17 @@ async def test_notify_staff_assigned_attaches_icalendar_mime_part(
     ]
     assert len(calendar_parts) == 1
     cal_part = calendar_parts[0]
-    assert cal_part.get_param("method") == "REQUEST"
+    assert cal_part.get_param("method") == "PUBLISH"
+    assert (cal_part.get_content_charset() or "").lower() == "utf-8"
     assert cal_part.get_filename() == "invitacion.ics"
     assert cal_part.get_content_disposition() == "inline"
 
     content_bytes = cal_part.get_payload(decode=True)
     text = content_bytes.decode("utf-8")
     assert "BEGIN:VCALENDAR" in text
-    assert "METHOD:REQUEST" in text
+    assert "METHOD:PUBLISH" in text
+    assert "PARTSTAT=" not in text
+    assert "RSVP=" not in text
     assert "UID:act-456@vinculacion.ufrontera.cl" in text
     assert "SUMMARY:Taller Robótica" in text
 
@@ -250,3 +254,77 @@ async def test_notify_staff_assigned_fallback_on_ical_error(
     ]
     assert len(calendar_parts) == 0
     assert "Taller Fallo" in msg.as_string()
+
+
+@pytest.mark.anyio
+async def test_notify_staff_assigned_uses_smtp_user_as_organizer_fallback(
+    memory_email_sender: InMemoryEmailSender,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Valida que si falta coordinator_email, ORGANIZER use settings.SMTP_USER."""
+    monkeypatch.setattr(settings, "SMTP_USER", "notificaciones@ufrontera.cl")
+    monkeypatch.setattr(settings, "MAIL_FROM_NAME", "Vinculación Temprana UFRO")
+
+    background_tasks = BackgroundTasks()
+    service = NotificationService(background_tasks, memory_email_sender)
+    payload = StaffAssignedPayload(
+        activity=ActivityInfo(
+            title="Charla Sin Coord",
+            activity_id="act-fallback",
+            activity_type="Charla",
+            start_datetime=datetime(2026, 11, 10, 9, 0),
+            end_datetime=datetime(2026, 11, 10, 11, 0),
+            coordinator_email=None,
+            coordinator_name=None,
+        ),
+        via_call=False,
+    )
+    recipients = [RecipientInfo(name="Laborante", email="laborante@ufromail.cl")]
+
+    service.notify_staff_assigned(recipients, payload)
+    await background_tasks()
+
+    assert len(memory_email_sender.sent) == 1
+    cal_part = next(
+        part
+        for part in memory_email_sender.sent[0].walk()
+        if part.get_content_type() == "text/calendar"
+    )
+    unfolded = cal_part.get_payload(decode=True).decode("utf-8").replace("\r\n ", "")
+    assert (
+        'ORGANIZER;CN="Vinculación Temprana UFRO":mailto:notificaciones@ufrontera.cl\r\n'
+        in unfolded
+    )
+
+
+@pytest.mark.anyio
+async def test_notify_staff_assigned_propagates_sequence(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que el campo sequence de ActivityInfo se propague al evento iCalendar."""
+    background_tasks = BackgroundTasks()
+    service = NotificationService(background_tasks, memory_email_sender)
+    payload = StaffAssignedPayload(
+        activity=ActivityInfo(
+            title="Taller Actualizado",
+            activity_id="act-seq-2",
+            activity_type="Taller",
+            start_datetime=datetime(2026, 11, 10, 9, 0),
+            end_datetime=datetime(2026, 11, 10, 11, 0),
+            coordinator_email="coord@ufrontera.cl",
+            sequence=2,
+        ),
+        via_call=True,
+    )
+    recipients = [RecipientInfo(name="Laborante", email="laborante@ufromail.cl")]
+
+    service.notify_staff_assigned(recipients, payload)
+    await background_tasks()
+
+    cal_part = next(
+        part
+        for part in memory_email_sender.sent[0].walk()
+        if part.get_content_type() == "text/calendar"
+    )
+    text = cal_part.get_payload(decode=True).decode("utf-8")
+    assert "SEQUENCE:2\r\n" in text
