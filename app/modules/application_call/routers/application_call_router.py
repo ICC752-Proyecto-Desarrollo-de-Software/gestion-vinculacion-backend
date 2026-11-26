@@ -69,7 +69,11 @@ async def create_application_call(
     `degree_ids` define las carreras habilitadas; si viene vacío o nulo, la
     convocatoria aplica a todas las carreras.
     """
-    service = ApplicationCallService(db, calendar_service, notification_service)
+    from app.modules.student_staff.services.schedule_service import ScheduleService
+
+    service = ApplicationCallService(
+        db, calendar_service, notification_service, ScheduleService(db)
+    )
     return await service.create_call(data)
 
 
@@ -99,7 +103,9 @@ async def list_available_calls(
     student: FirebaseUserSchema = Depends(student_staff_guard),
 ) -> list[AvailableCallResponse]:
     """Retorna las convocatorias abiertas visibles para el laborante autenticado."""
-    service = ApplicationCallService(db)
+    from app.modules.student_staff.services.schedule_service import ScheduleService
+
+    service = ApplicationCallService(db, None, None, ScheduleService(db))
     return await service.list_available_calls(student)
 
 
@@ -192,7 +198,9 @@ async def create_application(
     abierta, el laborante puede cambiarla. Requiere perfil aprobado y carrera
     habilitada.
     """
-    service = ApplicationCallService(db)
+    from app.modules.student_staff.services.schedule_service import ScheduleService
+
+    service = ApplicationCallService(db, None, None, ScheduleService(db))
     return await service.create_application(student, call_id, data)
 
 
