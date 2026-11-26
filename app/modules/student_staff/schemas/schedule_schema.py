@@ -120,6 +120,62 @@ class AvailabilityCheckRequest(BaseModel):
         return self
 
 
+class AvailabilityRangeItem(BaseModel):
+    """Rango de fechas identificado para la verificación masiva."""
+
+    range_id: str = Field(
+        ..., min_length=1, description="Identificador del rango evaluado"
+    )
+    start_datetime: datetime = Field(
+        ..., description="Fecha y hora de inicio del rango"
+    )
+    end_datetime: datetime = Field(..., description="Fecha y hora de término del rango")
+
+    @model_validator(mode="after")
+    def validate_datetime_range(self) -> Self:
+        """Valida el rango y normaliza las fechas a la zona horaria de Santiago."""
+        start = ensure_santiago(self.start_datetime)
+        end = ensure_santiago(self.end_datetime)
+        if end <= start:
+            raise ValueError(
+                "La fecha y hora de término debe ser posterior a la de inicio."
+            )
+        self.start_datetime = start
+        self.end_datetime = end
+        return self
+
+
+class AvailabilityRangesCheckRequest(BaseModel):
+    """Solicitud de disponibilidad para varios rangos y un mismo conjunto de laborantes."""
+
+    staff_ids: list[int] = Field(
+        ..., min_length=1, description="IDs de los laborantes a evaluar"
+    )
+    year: int | None = Field(
+        None,
+        ge=2000,
+        le=2100,
+        description="Año académico opcional (por defecto según el primer rango)",
+    )
+    semester: int | None = Field(
+        None,
+        ge=1,
+        le=2,
+        description="Semestre académico opcional (por defecto según el primer rango)",
+    )
+    ranges: list[AvailabilityRangeItem] = Field(
+        ..., min_length=1, description="Rangos de fecha a evaluar"
+    )
+
+    @model_validator(mode="after")
+    def validate_unique_range_ids(self) -> Self:
+        """Valida que no se repitan identificadores de rango."""
+        range_ids = [item.range_id for item in self.ranges]
+        if len(range_ids) != len(set(range_ids)):
+            raise ValueError("Los identificadores de rango deben ser únicos.")
+        return self
+
+
 class OverlappingBlockInfo(BaseModel):
     """Información del bloque que genera traslape."""
 
@@ -156,4 +212,13 @@ class AvailabilityCheckResponse(BaseModel):
     year: int
     semester: int
     results: list[StaffAvailabilityResult] = Field(default_factory=list)
+    missing_staff_ids: list[int] = Field(default_factory=list)
+
+
+class AvailabilityRangesCheckResponse(BaseModel):
+    """Respuesta de la verificación de disponibilidad por rangos."""
+
+    year: int
+    semester: int
+    results: dict[str, list[StaffAvailabilityResult]] = Field(default_factory=dict)
     missing_staff_ids: list[int] = Field(default_factory=list)
