@@ -13,6 +13,8 @@ from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.modules.student_staff.schemas.schedule_schema import (
     AcademicScheduleResponse,
     AvailabilityCheckRequest,
+    AvailabilityRangeItem,
+    AvailabilityRangesCheckRequest,
     ClassBlockCreate,
 )
 from app.modules.student_staff.services.schedule_service import (
@@ -305,6 +307,178 @@ async def test_check_batch_availability_normalizes_to_santiago() -> None:
 
     assert response.start_datetime.hour == 10
     assert response.start_datetime.tzinfo is SANTIAGO_TZ
+
+
+@pytest.mark.anyio
+async def test_check_availability_for_ranges_separates_results_by_range_id() -> None:
+    """Los resultados se agrupan por identificador de rango sin mezclar traslapes."""
+    session = _make_session()
+    service = ScheduleService(session)
+
+    busy_staff = _staff(1)
+    busy_schedule = SimpleNamespace(
+        class_blocks=[_block(2, time(0, 30), time(1, 30), code="FIS101", name="Física")]
+    )
+    payload = AvailabilityRangesCheckRequest(
+        staff_ids=[1],
+        ranges=[
+            AvailabilityRangeItem(
+                range_id="call-1",
+                start_datetime=datetime(2026, 11, 9, 23, 0),
+                end_datetime=datetime(2026, 11, 10, 1, 0),
+            ),
+            AvailabilityRangeItem(
+                range_id="call-2",
+                start_datetime=datetime(2026, 11, 11, 10, 0),
+                end_datetime=datetime(2026, 11, 11, 12, 0),
+            ),
+        ],
+    )
+
+    with (
+        patch(GET_STAFF_FILTERS, new_callable=AsyncMock) as mock_staff,
+        patch(GET_SCHEDULES_BATCH, new_callable=AsyncMock) as mock_schedules,
+    ):
+        mock_staff.return_value = ([busy_staff], [])
+        mock_schedules.return_value = {1: busy_schedule}
+        response = await service.check_availability_for_ranges(payload)
+
+    assert set(response.results) == {"call-1", "call-2"}
+    first = response.results["call-1"][0]
+    second = response.results["call-2"][0]
+    assert first.is_busy is True
+    assert first.overlapping_blocks[0].block_subject_code == "FIS101"
+    assert second.is_busy is False
+    assert second.overlapping_blocks == []
+
+
+@pytest.mark.anyio
+async def test_check_availability_for_ranges_loads_schedules_once() -> None:
+    """Varios rangos comparten una sola carga de personal y horarios."""
+    session = _make_session()
+    service = ScheduleService(session)
+    payload = AvailabilityRangesCheckRequest(
+        staff_ids=[1, 2],
+        year=2026,
+        semester=2,
+        ranges=[
+            AvailabilityRangeItem(
+                range_id="r-1",
+                start_datetime=datetime(2026, 11, 10, 9, 0),
+                end_datetime=datetime(2026, 11, 10, 11, 0),
+            ),
+            AvailabilityRangeItem(
+                range_id="r-2",
+                start_datetime=datetime(2026, 11, 11, 9, 0),
+                end_datetime=datetime(2026, 11, 11, 11, 0),
+            ),
+            AvailabilityRangeItem(
+                range_id="r-3",
+                start_datetime=datetime(2026, 11, 12, 9, 0),
+                end_datetime=datetime(2026, 11, 12, 11, 0),
+            ),
+        ],
+    )
+
+    with (
+        patch(GET_STAFF_FILTERS, new_callable=AsyncMock) as mock_staff,
+        patch(GET_SCHEDULES_BATCH, new_callable=AsyncMock) as mock_schedules,
+    ):
+        mock_staff.return_value = ([_staff(1), _staff(2)], [])
+        mock_schedules.return_value = {}
+        response = await service.check_availability_for_ranges(payload)
+
+    assert list(response.results) == ["r-1", "r-2", "r-3"]
+    assert mock_staff.await_count == 1
+    assert mock_schedules.await_count == 1
+    mock_schedules.assert_awaited_once_with(session, [1, 2], 2026, 2)
+
+
+@pytest.mark.anyio
+async def test_check_availability_for_ranges_derives_period_and_missing_staff() -> None:
+    """Sin período explícito se deriva del primer rango y se reportan IDs ausentes."""
+    session = _make_session()
+    service = ScheduleService(session)
+    payload = AvailabilityRangesCheckRequest(
+        staff_ids=[2, 99],
+        ranges=[
+            AvailabilityRangeItem(
+                range_id="single",
+                start_datetime=datetime(2026, 3, 16, 10, 0),
+                end_datetime=datetime(2026, 3, 16, 12, 0),
+            ),
+        ],
+    )
+    no_schedule_staff = SimpleNamespace(id_staff=2, user=None)
+
+    with (
+        patch(GET_STAFF_FILTERS, new_callable=AsyncMock) as mock_staff,
+        patch(GET_SCHEDULES_BATCH, new_callable=AsyncMock) as mock_schedules,
+    ):
+        mock_staff.return_value = ([no_schedule_staff], [99])
+        mock_schedules.return_value = {}
+        response = await service.check_availability_for_ranges(payload)
+
+    assert response.year == 2026
+    assert response.semester == 1
+    assert response.missing_staff_ids == [99]
+    result = response.results["single"][0]
+    assert result.has_schedule is False
+    assert result.is_busy is False
+    assert result.staff_name is None
+    mock_schedules.assert_awaited_once_with(session, [2], 2026, 1)
+
+
+@pytest.mark.anyio
+async def test_check_availability_for_ranges_groups_by_academic_period() -> None:
+    """Los rangos en periodos distintos consultan horarios por periodo."""
+    session = _make_session()
+    service = ScheduleService(session)
+    busy_schedule = SimpleNamespace(
+        class_blocks=[
+            _block(1, time(10, 30), time(11, 30), code="FIS101", name="Física")
+        ]
+    )
+    free_schedule = SimpleNamespace(class_blocks=[])
+    payload = AvailabilityRangesCheckRequest(
+        staff_ids=[1],
+        ranges=[
+            AvailabilityRangeItem(
+                range_id="first-semester",
+                start_datetime=datetime(2026, 3, 16, 10, 0),
+                end_datetime=datetime(2026, 3, 16, 12, 0),
+            ),
+            AvailabilityRangeItem(
+                range_id="second-semester",
+                start_datetime=datetime(2026, 8, 17, 10, 0),
+                end_datetime=datetime(2026, 8, 17, 12, 0),
+            ),
+        ],
+    )
+
+    with (
+        patch(GET_STAFF_FILTERS, new_callable=AsyncMock) as mock_staff,
+        patch(GET_SCHEDULES_BATCH, new_callable=AsyncMock) as mock_schedules,
+    ):
+        mock_staff.return_value = ([_staff(1)], [])
+        mock_schedules.side_effect = [{1: busy_schedule}, {1: free_schedule}]
+        response = await service.check_availability_for_ranges(payload)
+
+    assert mock_staff.await_count == 1
+    assert mock_schedules.await_count == 2
+    assert [call.args[1:] for call in mock_schedules.await_args_list] == [
+        ([1], 2026, 1),
+        ([1], 2026, 2),
+    ]
+    assert list(response.results) == ["first-semester", "second-semester"]
+    assert response.year == 2026
+    assert response.semester == 1
+    first = response.results["first-semester"][0]
+    second = response.results["second-semester"][0]
+    assert first.is_busy is True
+    assert first.overlapping_blocks[0].block_subject_code == "FIS101"
+    assert second.has_schedule is True
+    assert second.is_busy is False
 
 
 @pytest.mark.anyio

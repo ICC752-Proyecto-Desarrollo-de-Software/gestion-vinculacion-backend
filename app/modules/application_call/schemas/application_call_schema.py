@@ -20,6 +20,14 @@ from app.modules.application_call.models.call_application_model import (
 )
 
 
+class ActivityWindow(BaseModel):
+    """Ventana de fecha de una actividad usada para validar disponibilidad."""
+
+    activity_id: str
+    start_datetime: datetime
+    end_datetime: datetime
+
+
 class EligibleStaffResponse(BaseModel):
     """Laborante elegible para una convocatoria creada por el coordinador."""
 

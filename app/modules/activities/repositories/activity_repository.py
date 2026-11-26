@@ -4,6 +4,7 @@ Encapsula todas las operaciones de consulta y persistencia en la tabla `activiti
 mediante SQLAlchemy asíncrono, aislando la capa de servicios de los detalles de base de datos.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import and_, or_, select, update
@@ -46,6 +47,22 @@ class ActivityRepository:
         )
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def get_by_ids(self, ids: Sequence[str]) -> list[Activity]:
+        """Busca actividades por identificadores en una sola consulta.
+
+        Args:
+            ids (Sequence[str]): Identificadores de actividades a buscar.
+
+        Returns:
+            list[Activity]: Actividades encontradas (vacío si `ids` está vacío).
+        """
+        if not ids:
+            return []
+
+        stmt = select(Activity).where(Activity.id_activity.in_(set(ids)))
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
 
     @staticmethod
     def _build_status_clause(status: ActivityStatus, ref_now: datetime):

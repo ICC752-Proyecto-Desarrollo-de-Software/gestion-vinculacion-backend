@@ -12,14 +12,18 @@ siguiendo el flujo aprobado (docs/flujo-convocatorias.html):
    y se registran en activity_staff; el resto de las aceptadas pasa a
    "en_espera" y la convocatoria se cierra.
 
-Fuera de alcance de esta tarea (ver documentación del flujo):
-- RN-01: choque de horario con class_blocks (se validará en el servicio de visibilidad).
+Reglas aplicadas en esta tarea (ver documentación del flujo):
+- RN-01: choque de horario con class_blocks consultado vía ScheduleService.
 - Cupos por convocatoria (RN-02/RF-12): fuera del modelo aprobado.
 
 El commit/rollback lo controla este servicio: `get_db` no hace commit automático.
 """
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, status
 from loguru import logger
@@ -27,7 +31,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema
-from app.modules.activities.models.activity_model import Activity, ActivityStatus
+from app.modules.activities.services.activity_lookup_service import (
+    ActivityLookupService,
+)
 from app.modules.application_call.models.application_call_model import (
     ApplicationCall,
     CallStatus,
@@ -40,6 +46,7 @@ from app.modules.application_call.repositories import (
     application_call_repository,
 )
 from app.modules.application_call.schemas.application_call_schema import (
+    ActivityWindow,
     ApplicationCallCreate,
     ApplicationCallResponse,
     ApplicationStatusUpdate,
@@ -57,6 +64,10 @@ from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
     StudentStaff,
 )
+from app.modules.student_staff.schemas.schedule_schema import (
+    AvailabilityRangeItem,
+    AvailabilityRangesCheckRequest,
+)
 from app.shared.calendar.services.calendar_service import CalendarService
 from app.shared.notifications.schemas.notification_schema import (
     ActivityInfo,
@@ -67,6 +78,14 @@ from app.shared.notifications.schemas.notification_schema import (
 from app.shared.notifications.services.notification_service import (
     NotificationService,
 )
+
+if TYPE_CHECKING:
+    from app.modules.activities.models.activity_model import Activity
+    from app.modules.student_staff.schemas.schedule_schema import (
+        OverlappingBlockInfo,
+        StaffAvailabilityResult,
+    )
+    from app.modules.student_staff.services.schedule_service import ScheduleService
 
 
 def _recipient_from_staff(staff: StudentStaff) -> RecipientInfo | None:
@@ -85,9 +104,11 @@ def _recipient_from_staff(staff: StudentStaff) -> RecipientInfo | None:
 def _is_activity_scheduled(activity: Activity) -> bool:
     """Indica si la actividad sigue programada y no ha terminado.
 
-    Replica la regla de `_compute_effective_status` del servicio de actividades,
-    porque `application_call` no importa ese servicio.
+    Returns:
+        bool: True si la actividad sigue programada y no ha terminado.
     """
+    from app.modules.activities.models.activity_model import ActivityStatus
+
     return (
         activity.activity_status == ActivityStatus.SCHEDULED
         and datetime.now(UTC) < activity.activity_end_datetime
@@ -102,10 +123,16 @@ class ApplicationCallService:
         session: AsyncSession,
         calendar_service: CalendarService | None = None,
         notification_service: NotificationService | None = None,
+        schedule_service: ScheduleService | None = None,
+        activity_lookup_service: ActivityLookupService | None = None,
     ) -> None:
         self.session = session
         self.calendar_service = calendar_service
         self.notification_service = notification_service
+        self.schedule_service = schedule_service
+        self.activity_lookup_service = activity_lookup_service or ActivityLookupService(
+            session
+        )
 
     def _build_activity_info(self, activity: Activity) -> ActivityInfo:
         """Arma los datos planos de la actividad para los correos.
@@ -207,6 +234,166 @@ class ApplicationCallService:
                 "No se pudo notificar la asignación a la actividad {}", activity_id
             )
 
+    def _build_activity_window(self, activity: Activity) -> ActivityWindow:
+        """Convierte una actividad en la ventana de fechas usada por disponibilidad."""
+        return ActivityWindow(
+            activity_id=activity.id_activity,
+            start_datetime=activity.activity_start_datetime,
+            end_datetime=activity.activity_end_datetime,
+        )
+
+    async def _check_availability_for_windows(
+        self,
+        windows: Sequence[ActivityWindow],
+        staff_ids: Sequence[int],
+    ) -> dict[str, dict[int, StaffAvailabilityResult]]:
+        """Consulta en un solo lote los traslapes para varias ventanas y laborantes.
+
+        Si no se inyectó `ScheduleService`, no aplica filtro y devuelve un mapa vacío.
+        """
+        if not windows or not staff_ids or self.schedule_service is None:
+            return {}
+
+        payload = AvailabilityRangesCheckRequest(
+            staff_ids=sorted(set(staff_ids)),
+            ranges=[
+                AvailabilityRangeItem(
+                    range_id=window.activity_id,
+                    start_datetime=window.start_datetime,
+                    end_datetime=window.end_datetime,
+                )
+                for window in windows
+            ],
+        )
+
+        try:
+            response = await self.schedule_service.check_availability_for_ranges(
+                payload
+            )
+        except Exception as exc:
+            logger.exception(
+                "No se pudo verificar la disponibilidad de {} ventana(s)",
+                len(windows),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="No se pudo verificar la disponibilidad horaria.",
+            ) from exc
+
+        return {
+            range_id: {result.id_staff: result for result in results}
+            for range_id, results in response.results.items()
+        }
+
+    async def _check_activity_availability(
+        self, activity: Activity, staff_ids: Sequence[int]
+    ) -> dict[int, StaffAvailabilityResult]:
+        """Consulta la disponibilidad de una actividad para los laborantes dados."""
+        if self.schedule_service is None or not staff_ids:
+            return {}
+
+        window = self._build_activity_window(activity)
+        results_by_window = await self._check_availability_for_windows(
+            [window], staff_ids
+        )
+        return results_by_window.get(window.activity_id, {})
+
+    @staticmethod
+    def _busy_staff_ids(results: dict[int, StaffAvailabilityResult]) -> set[int]:
+        """Extrae los IDs de laborantes que presentan traslape."""
+        return {id_staff for id_staff, result in results.items() if result.is_busy}
+
+    @staticmethod
+    def _format_conflict_detail(blocks: Sequence[OverlappingBlockInfo]) -> str:
+        """Construye el detalle legible de los bloques que generan traslape."""
+        descriptions = [
+            f"{block.block_subject_name} ({block.block_subject_code}), "
+            f"día {block.block_weekday} "
+            f"{block.block_start_time.strftime('%H:%M')}-"
+            f"{block.block_end_time.strftime('%H:%M')}"
+            for block in blocks
+        ]
+        return (
+            "El horario del laborante choca con la actividad: "
+            + "; ".join(descriptions)
+            + "."
+        )
+
+    async def _load_eligible_staff(self, degree_ids: list[int]) -> list[StudentStaff]:
+        """Obtiene la nómina elegible tolerando la ausencia del helper opcional."""
+        get_eligible = getattr(
+            application_call_repository, "get_eligible_staff_by_degree_ids", None
+        )
+        if not callable(get_eligible):
+            return []
+        try:
+            maybe_eligible = get_eligible(self.session, degree_ids or None)
+            if hasattr(maybe_eligible, "__await__"):
+                return await maybe_eligible
+            return list(maybe_eligible or [])
+        except Exception as exc:  # noqa: BLE001  # Enriquecimiento opcional: no bloquea la convocatoria
+            logger.debug("No se pudo calcular la nómina de elegibles: {}", exc)
+            return []
+
+    async def _exclude_staff_with_schedule_conflict(
+        self, activity: Activity, staff: Sequence[StudentStaff]
+    ) -> list[StudentStaff]:
+        """Descarta laborantes cuyo horario choca con la ventana de la actividad."""
+        staff_ids = [
+            member.id_staff
+            for member in staff
+            if getattr(member, "id_staff", None) is not None
+        ]
+        results = await self._check_activity_availability(activity, staff_ids)
+        busy_ids = self._busy_staff_ids(results)
+        return [
+            member
+            for member in staff
+            if getattr(member, "id_staff", None) not in busy_ids
+        ]
+
+    async def _load_activity_windows_by_call(
+        self, rows: Sequence[tuple[ApplicationCall, CallApplication | None]]
+    ) -> list[ActivityWindow]:
+        """Construye las ventanas de actividad de las convocatorias listadas."""
+        if self.schedule_service is None:
+            return []
+
+        activity_ids = [call.call_id_activity for call, _ in rows]
+        unique_ids = sorted(set(activity_ids))
+        if not unique_ids:
+            return []
+
+        try:
+            activities = await self.activity_lookup_service.get_activity_windows_by_ids(
+                unique_ids
+            )
+        except Exception as exc:  # noqa: BLE001  # Sin fechas no se aplica el filtro horario
+            logger.debug(
+                "No se pudieron cargar las actividades de las convocatorias: {}", exc
+            )
+            return []
+        if not isinstance(activities, dict):
+            return []
+
+        windows: list[ActivityWindow] = []
+        for activity_id in unique_ids:
+            activity = activities.get(activity_id)
+            if activity is None:
+                continue
+            start = getattr(activity, "activity_start_datetime", None)
+            end = getattr(activity, "activity_end_datetime", None)
+            if not isinstance(start, datetime) or not isinstance(end, datetime):
+                continue
+            windows.append(
+                ActivityWindow(
+                    activity_id=activity_id,
+                    start_datetime=start,
+                    end_datetime=end,
+                )
+            )
+        return windows
+
     # --------------------------------------------------------------------------
     # Métodos privados de mapeo (DTO builders)
     # --------------------------------------------------------------------------
@@ -258,6 +445,16 @@ class ApplicationCallService:
             degree_name=staff.degree.degree_name if staff and staff.degree else None,
         )
 
+    @staticmethod
+    def _counts_from_raw(raw: dict[str, int]) -> CallCounts:
+        """Convierte un conteo crudo por estado en CallCounts."""
+        return CallCounts(
+            aceptada=raw.get("aceptada", 0),
+            rechazada=raw.get("rechazada", 0),
+            seleccionada=raw.get("seleccionada", 0),
+            en_espera=raw.get("en_espera", 0),
+        )
+
     async def _get_counts(self, call_id: int) -> CallCounts:
         """Obtiene los conteos de postulaciones de una convocatoria por estado.
 
@@ -270,12 +467,7 @@ class ApplicationCallService:
         raw = await application_call_repository.count_applications_by_call(
             self.session, call_id
         )
-        return CallCounts(
-            aceptada=raw.get("aceptada", 0),
-            rechazada=raw.get("rechazada", 0),
-            seleccionada=raw.get("seleccionada", 0),
-            en_espera=raw.get("en_espera", 0),
-        )
+        return self._counts_from_raw(raw)
 
     # --------------------------------------------------------------------------
     # Métodos privados de obtención y validación
@@ -456,32 +648,41 @@ class ApplicationCallService:
             ApplicationCallResponse: Convocatoria creada en estado 'abierta' con nómina elegible.
 
         Raises:
-            HTTPException: 404 si la actividad no existe; 400 si una carrera o facultad no existe.
+            HTTPException: 404 si la actividad no existe; 400 si una carrera o facultad
+                no existe; 503 si falla la disponibilidad horaria o la expansión de
+                facultades a carreras.
         """
         activity = await self._validate_activity_and_degrees(data)
 
         # Expandir facultades -> carreras y unificar con degree_ids
         degree_ids_set: set[int] = set(data.degree_ids or [])
-        if getattr(data, "faculty_ids", None):
-            get_degrees_by_faculty_ids = getattr(
-                application_call_repository, "get_degrees_by_faculty_ids", None
-            )
-            if callable(get_degrees_by_faculty_ids):
-                try:
-                    maybe = get_degrees_by_faculty_ids(self.session, data.faculty_ids)
-                    if hasattr(maybe, "__await__"):
-                        degrees_from_faculties = await maybe
-                    else:
-                        degrees_from_faculties = maybe
-                    if degrees_from_faculties:
-                        for degree in degrees_from_faculties:
-                            degree_id = getattr(degree, "id_degree", degree)
-                            if degree_id is not None:
-                                degree_ids_set.add(degree_id)
-                except Exception as exc:  # noqa: BLE001  # Fallback opcional: si falla la expansión de faculty_ids a carreras, se usan únicamente degree_ids
-                    logger.debug("No se pudo expandir faculty_ids a carreras: {}", exc)
+        if data.faculty_ids:
+            try:
+                degrees_from_faculties = (
+                    await application_call_repository.get_degrees_by_faculty_ids(
+                        self.session, data.faculty_ids
+                    )
+                )
+            except Exception as exc:
+                logger.exception(
+                    "No se pudieron expandir las facultades {} a carreras",
+                    data.faculty_ids,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="No se pudieron resolver las carreras de las facultades indicadas.",
+                ) from exc
+            for degree in degrees_from_faculties:
+                degree_id = getattr(degree, "id_degree", degree)
+                if degree_id is not None:
+                    degree_ids_set.add(degree_id)
 
         final_degree_ids = sorted(degree_ids_set)
+
+        eligible_staff_list = await self._load_eligible_staff(final_degree_ids)
+        eligible_staff_list = await self._exclude_staff_with_schedule_conflict(
+            activity, eligible_staff_list
+        )
 
         try:
             call = await application_call_repository.create_call(
@@ -504,59 +705,41 @@ class ApplicationCallService:
         # Recarga con las carreras recién creadas para el DTO.
         call = await self._get_call_or_404(call.id_call)
 
-        # Calcular nómina de elegibles en memoria (sin guardar en BD)
         eligible_staff_response: list[EligibleStaffResponse] = []
-        get_eligible = getattr(
-            application_call_repository, "get_eligible_staff_by_degree_ids", None
-        )
-        if callable(get_eligible):
-            try:
-                maybe_eligible = get_eligible(
-                    self.session, final_degree_ids if final_degree_ids else None
+        try:
+            seen_staff_ids: set[int] = set()
+            for staff in eligible_staff_list:
+                staff_id = getattr(staff, "id_staff", None)
+                if staff_id is None or staff_id in seen_staff_ids:
+                    continue
+                seen_staff_ids.add(staff_id)
+                user = getattr(staff, "user", None)
+                degree = getattr(staff, "degree", None)
+                faculty = getattr(degree, "faculty", None) if degree else None
+                eligible_staff_response.append(
+                    EligibleStaffResponse(
+                        id_staff=staff_id,
+                        user_name=getattr(user, "user_name", "") or "",
+                        user_lastname=getattr(user, "user_lastname", "") or "",
+                        user_email=getattr(user, "user_email", "") or "",
+                        degree_name=getattr(degree, "degree_name", "") or "",
+                        faculty_name=getattr(faculty, "faculty_name", None)
+                        if faculty
+                        else None,
+                    )
                 )
-                if hasattr(maybe_eligible, "__await__"):
-                    eligible_staff_list = await maybe_eligible
-                else:
-                    eligible_staff_list = maybe_eligible
-                if eligible_staff_list:
-                    seen_staff_ids: set[int] = set()
-                    for staff in eligible_staff_list:
-                        staff_id = getattr(staff, "id_staff", None)
-                        if staff_id is None or staff_id in seen_staff_ids:
-                            continue
-                        seen_staff_ids.add(staff_id)
-                        user = getattr(staff, "user", None)
-                        degree = getattr(staff, "degree", None)
-                        faculty = getattr(degree, "faculty", None) if degree else None
-                        eligible_staff_response.append(
-                            EligibleStaffResponse(
-                                id_staff=staff_id,
-                                user_name=getattr(user, "user_name", "") or "",
-                                user_lastname=getattr(user, "user_lastname", "") or "",
-                                user_email=getattr(user, "user_email", "") or "",
-                                degree_name=getattr(degree, "degree_name", "") or "",
-                                faculty_name=getattr(faculty, "faculty_name", None)
-                                if faculty
-                                else None,
-                            )
-                        )
-            except Exception as exc:  # noqa: BLE001  # Enriquecimiento opcional del DTO: si falla el cálculo, se devuelve la lista vacía
-                logger.debug("No se pudo calcular la nómina de elegibles: {}", exc)
-                eligible_staff_response = []
+        except Exception as exc:  # noqa: BLE001  # Enriquecimiento opcional del DTO: no bloquea la convocatoria
+            logger.debug("No se pudo enriquecer la nómina de elegibles: {}", exc)
+            eligible_staff_response = []
 
         response = self._build_call_response(call)
         response.eligible_staff = eligible_staff_response
 
         if self.notification_service is not None:
             try:
-                staff_list = (
-                    await application_call_repository.get_eligible_staff_by_degree_ids(
-                        self.session, final_degree_ids or None
-                    )
-                )
                 recipients = [
                     recipient
-                    for staff in staff_list
+                    for staff in eligible_staff_list
                     if (recipient := _recipient_from_staff(staff)) is not None
                 ]
                 names_by_id = {
@@ -588,10 +771,20 @@ class ApplicationCallService:
             list[ApplicationCallResponse]: Convocatorias ordenadas por fecha de creación.
         """
         calls = await application_call_repository.list_calls(self.session)
+        call_ids = [call.id_call for call in calls]
+        counts_by_call = (
+            await application_call_repository.count_applications_by_calls(
+                self.session, call_ids
+            )
+            if call_ids
+            else {}
+        )
         responses = []
         for call in calls:
             response = self._build_call_response(call)
-            response.counts = await self._get_counts(call.id_call)
+            response.counts = self._counts_from_raw(
+                counts_by_call.get(call.id_call, {})
+            )
             responses.append(response)
         return responses
 
@@ -606,15 +799,30 @@ class ApplicationCallService:
         Returns:
             list[AvailableCallResponse]: Convocatorias abiertas de su carrera (o
                 sin restricción), ordenadas por fecha de inicio de la actividad,
-                con su respuesta actual en `my_status`.
+                sin choques de horario y con su respuesta actual en `my_status`.
 
         Raises:
-            HTTPException: 403 si no tiene perfil de laborante aprobado.
+            HTTPException: 403 si no tiene perfil de laborante aprobado; 503 si no
+                se puede verificar la disponibilidad horaria.
         """
         staff = await self._resolve_staff_or_403(firebase_user)
         rows = await application_call_repository.list_available_calls(
             self.session, staff.id_staff, staff.staff_id_degree
         )
+
+        windows = await self._load_activity_windows_by_call(rows)
+        results_by_window = await self._check_availability_for_windows(
+            windows, [staff.id_staff]
+        )
+        busy_activity_ids = {
+            window.activity_id
+            for window in windows
+            if any(
+                result.is_busy
+                for result in results_by_window.get(window.activity_id, {}).values()
+            )
+        }
+
         return [
             AvailableCallResponse(
                 id_call=call.id_call,
@@ -625,6 +833,7 @@ class ApplicationCallService:
                 my_status=application.application_status if application else None,
             )
             for call, application in rows
+            if call.call_id_activity not in busy_activity_ids
         ]
 
     async def list_my_activities(
@@ -696,7 +905,8 @@ class ApplicationCallService:
         Raises:
             HTTPException: 404 sin convocatoria; 409 convocatoria cerrada;
                 403 sin perfil, perfil no aprobado o carrera no convocada;
-                409 por conflicto de unicidad (carrera cerró a la vez).
+                409 por choque de horario o conflicto de unicidad;
+                503 si no se puede verificar la disponibilidad horaria.
         """
         call = await self._get_call_or_404(call_id)
         await self._validate_open_call(call)
@@ -704,6 +914,28 @@ class ApplicationCallService:
         await self._validate_population(call, staff)
 
         new_status = ApplicationStatus(data.status)
+        if (
+            new_status == ApplicationStatus.ACCEPTED
+            and self.schedule_service is not None
+        ):
+            activity = await application_call_repository.get_activity_by_id(
+                self.session, call.call_id_activity
+            )
+            if activity is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="La actividad de la convocatoria no existe en el sistema.",
+                )
+            results = await self._check_activity_availability(
+                activity, [staff.id_staff]
+            )
+            result = results.get(staff.id_staff)
+            if result is not None and result.is_busy:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=self._format_conflict_detail(result.overlapping_blocks),
+                )
+
         try:
             existing = (
                 await application_call_repository.get_application_by_call_and_staff(
@@ -997,7 +1229,11 @@ class ApplicationCallService:
     async def assign_staff_directly(
         self, activity_id: str, data: DirectAssignmentRequest
     ):
-        """Asigna un laborante directamente a una actividad (sin convocatoria)."""
+        """Asigna un laborante directamente a una actividad (sin convocatoria).
+
+        La asignación directa no valida disponibilidad horaria: es una decisión
+        manual del coordinador y no forma parte del flujo de convocatorias.
+        """
         activity = await application_call_repository.get_activity_by_id(
             self.session, activity_id
         )
