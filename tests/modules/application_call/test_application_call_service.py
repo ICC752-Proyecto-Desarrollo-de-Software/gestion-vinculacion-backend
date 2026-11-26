@@ -1030,9 +1030,14 @@ async def test_list_available_calls_hides_conflicting_calls(
         }
     )
 
-    with patch(
-        "app.modules.application_call.services.application_call_service.application_call_repository"
-    ) as mock_repo:
+    with (
+        patch(
+            "app.modules.application_call.services.application_call_service.application_call_repository"
+        ) as mock_repo,
+        patch(
+            "app.modules.application_call.services.application_call_service.ActivityLookupService"
+        ) as mock_lookup_cls,
+    ):
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_available_calls = AsyncMock(
             return_value=[
@@ -1040,7 +1045,7 @@ async def test_list_available_calls_hides_conflicting_calls(
                 (_fake_available_call(2), None),
             ]
         )
-        mock_repo.get_activity_windows_by_ids = AsyncMock(
+        mock_lookup_cls.return_value.get_activity_windows_by_ids = AsyncMock(
             return_value={
                 "act-001": _scheduled_activity("act-001"),
                 "act-002": _scheduled_activity("act-002"),
@@ -1065,14 +1070,19 @@ async def test_list_available_calls_uses_single_batch(
         {f"act-{index:03d}": [_staff_result(10, is_busy=False)] for index in (1, 2, 3)}
     )
 
-    with patch(
-        "app.modules.application_call.services.application_call_service.application_call_repository"
-    ) as mock_repo:
+    with (
+        patch(
+            "app.modules.application_call.services.application_call_service.application_call_repository"
+        ) as mock_repo,
+        patch(
+            "app.modules.application_call.services.application_call_service.ActivityLookupService"
+        ) as mock_lookup_cls,
+    ):
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_available_calls = AsyncMock(
             return_value=[(_fake_available_call(index), None) for index in (1, 2, 3)]
         )
-        mock_repo.get_activity_windows_by_ids = AsyncMock(
+        mock_lookup_cls.return_value.get_activity_windows_by_ids = AsyncMock(
             return_value={
                 f"act-{index:03d}": _scheduled_activity(f"act-{index:03d}")
                 for index in (1, 2, 3)
@@ -1084,7 +1094,9 @@ async def test_list_available_calls_uses_single_batch(
     fake_schedule_service.check_availability_for_ranges.assert_awaited_once()
     payload = fake_schedule_service.check_availability_for_ranges.await_args.args[0]
     assert len(payload.ranges) == 3
-    mock_repo.get_activity_windows_by_ids.assert_awaited_once()
+    mock_lookup_cls.return_value.get_activity_windows_by_ids.assert_awaited_once_with(
+        ["act-001", "act-002", "act-003"]
+    )
 
 
 def _fake_participation(activity_id: str, attended: bool | None = None) -> MagicMock:

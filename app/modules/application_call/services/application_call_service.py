@@ -31,6 +31,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.schemas.auth_schema import FirebaseUserSchema
+from app.modules.activities.services.activity_lookup_service import (
+    ActivityLookupService,
+)
 from app.modules.application_call.models.application_call_model import (
     ApplicationCall,
     CallStatus,
@@ -349,18 +352,18 @@ class ApplicationCallService:
         self, rows: Sequence[tuple[ApplicationCall, CallApplication | None]]
     ) -> list[ActivityWindow]:
         """Construye las ventanas de actividad de las convocatorias listadas."""
+        if self.schedule_service is None:
+            return []
+
         activity_ids = [call.call_id_activity for call, _ in rows]
         unique_ids = sorted(set(activity_ids))
         if not unique_ids:
             return []
 
-        get_activities = getattr(
-            application_call_repository, "get_activity_windows_by_ids", None
-        )
-        if not callable(get_activities):
-            return []
         try:
-            activities = await get_activities(self.session, unique_ids)
+            activities = await ActivityLookupService(
+                self.session
+            ).get_activity_windows_by_ids(unique_ids)
         except Exception as exc:  # noqa: BLE001  # Sin fechas no se aplica el filtro horario
             logger.debug(
                 "No se pudieron cargar las actividades de las convocatorias: {}", exc

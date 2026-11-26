@@ -147,19 +147,6 @@ async def list_available_calls(
     return [(call, application) for call, application in result.all()]
 
 
-async def get_activity_windows_by_ids(
-    session: AsyncSession, activity_ids: Sequence[str]
-) -> dict[str, Activity]:
-    """Obtiene en una sola consulta las actividades vinculadas a unas convocatorias."""
-    if not activity_ids:
-        return {}
-
-    stmt = select(Activity).where(Activity.id_activity.in_(set(activity_ids)))
-    result = await session.execute(stmt)
-    activities = result.scalars().all()
-    return {activity.id_activity: activity for activity in activities}
-
-
 async def create_call(session: AsyncSession, activity_id: str) -> ApplicationCall:
     """Crea una convocatoria para una actividad (estado por defecto: abierta).
 
