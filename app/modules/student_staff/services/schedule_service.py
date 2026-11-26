@@ -17,6 +17,7 @@ from app.modules.student_staff.schemas.schedule_schema import (
     AcademicScheduleResponse,
     AvailabilityCheckRequest,
     AvailabilityCheckResponse,
+    AvailabilityRangeItem,
     AvailabilityRangesCheckRequest,
     AvailabilityRangesCheckResponse,
     ClassBlockCreate,
@@ -52,6 +53,20 @@ def _normalize_text(text: str) -> str:
     normalized = unicodedata.normalize("NFKD", text)
     without_accents = "".join(c for c in normalized if not unicodedata.combining(c))
     return without_accents.strip().upper()
+
+
+def _resolve_ranges_periods(
+    payload: AvailabilityRangesCheckRequest,
+) -> dict[str, tuple[int, int]]:
+    """Deriva el periodo académico de cada rango, aplicando los overrides del payload."""
+    periods: dict[str, tuple[int, int]] = {}
+    for item in payload.ranges:
+        year, semester = resolve_academic_period(item.start_datetime)
+        periods[item.range_id] = (
+            payload.year if payload.year is not None else year,
+            payload.semester if payload.semester is not None else semester,
+        )
+    return periods
 
 
 class UFROHTMLTableParser(HTMLParser):
@@ -571,11 +586,16 @@ class ScheduleService:
     async def check_availability_for_ranges(
         self, payload: AvailabilityRangesCheckRequest
     ) -> AvailabilityRangesCheckResponse:
-        """Verifica traslapes de varios rangos con una sola carga de horarios."""
-        first_start = min(item.start_datetime for item in payload.ranges)
-        default_year, default_semester = resolve_academic_period(first_start)
-        req_year = payload.year or default_year
-        req_semester = payload.semester or default_semester
+        """Verifica traslapes de varios rangos, cargando horarios por periodo."""
+        periods_by_range_id = _resolve_ranges_periods(payload)
+        earliest = min(payload.ranges, key=lambda item: item.start_datetime)
+        req_year, req_semester = periods_by_range_id[earliest.range_id]
+
+        ranges_by_period: dict[tuple[int, int], list[AvailabilityRangeItem]] = {}
+        for item in payload.ranges:
+            ranges_by_period.setdefault(periods_by_range_id[item.range_id], []).append(
+                item
+            )
 
         (
             staff_members,
@@ -586,15 +606,18 @@ class ScheduleService:
             degree_ids=None,
             faculty_ids=None,
         )
+        staff_ids = [staff.id_staff for staff in staff_members]
 
-        schedules_by_staff = (
-            await schedule_repository.get_schedules_by_staff_ids_and_period(
-                self.session,
-                [staff.id_staff for staff in staff_members],
-                req_year,
-                req_semester,
-            )
-        )
+        staff_contacts: dict[int, tuple[str | None, str | None]] = {}
+        for staff in staff_members:
+            staff_name = None
+            staff_email = None
+            if staff.user:
+                staff_name = (
+                    f"{staff.user.user_name} {staff.user.user_lastname}".strip()
+                )
+                staff_email = staff.user.user_email
+            staff_contacts[staff.id_staff] = (staff_name, staff_email)
 
         intervals_by_range = {
             item.range_id: list(
@@ -606,45 +629,46 @@ class ScheduleService:
             for item in payload.ranges
         }
 
-        results: dict[str, list[StaffAvailabilityResult]] = {
-            item.range_id: [] for item in payload.ranges
-        }
-
-        for staff in staff_members:
-            schedule = schedules_by_staff.get(staff.id_staff)
-            blocks = schedule.class_blocks if schedule else []
-
-            staff_name = None
-            staff_email = None
-            if staff.user:
-                staff_name = (
-                    f"{staff.user.user_name} {staff.user.user_lastname}".strip()
+        results_by_range: dict[str, list[StaffAvailabilityResult]] = {}
+        for (year, semester), ranges in ranges_by_period.items():
+            schedules_by_staff = (
+                await schedule_repository.get_schedules_by_staff_ids_and_period(
+                    self.session, staff_ids, year, semester
                 )
-                staff_email = staff.user.user_email
-
-            for item in payload.ranges:
-                overlapping_blocks = find_overlapping_blocks(
-                    blocks, intervals_by_range[item.range_id]
-                )
-                results[item.range_id].append(
-                    StaffAvailabilityResult(
-                        id_staff=staff.id_staff,
-                        staff_name=staff_name,
-                        staff_email=staff_email,
-                        has_schedule=schedule is not None,
-                        is_busy=bool(overlapping_blocks),
-                        overlapping_blocks=[
-                            OverlappingBlockInfo(
-                                block_subject_name=block.block_subject_name,
-                                block_subject_code=block.block_subject_code,
-                                block_weekday=block.block_weekday,
-                                block_start_time=block.block_start_time,
-                                block_end_time=block.block_end_time,
-                            )
-                            for block in overlapping_blocks
-                        ],
+            )
+            for item in ranges:
+                entries: list[StaffAvailabilityResult] = []
+                for staff in staff_members:
+                    schedule = schedules_by_staff.get(staff.id_staff)
+                    blocks = schedule.class_blocks if schedule else []
+                    staff_name, staff_email = staff_contacts[staff.id_staff]
+                    overlapping_blocks = find_overlapping_blocks(
+                        blocks, intervals_by_range[item.range_id]
                     )
-                )
+                    entries.append(
+                        StaffAvailabilityResult(
+                            id_staff=staff.id_staff,
+                            staff_name=staff_name,
+                            staff_email=staff_email,
+                            has_schedule=schedule is not None,
+                            is_busy=bool(overlapping_blocks),
+                            overlapping_blocks=[
+                                OverlappingBlockInfo(
+                                    block_subject_name=block.block_subject_name,
+                                    block_subject_code=block.block_subject_code,
+                                    block_weekday=block.block_weekday,
+                                    block_start_time=block.block_start_time,
+                                    block_end_time=block.block_end_time,
+                                )
+                                for block in overlapping_blocks
+                            ],
+                        )
+                    )
+                results_by_range[item.range_id] = entries
+
+        results = {
+            item.range_id: results_by_range[item.range_id] for item in payload.ranges
+        }
 
         return AvailabilityRangesCheckResponse(
             year=req_year,

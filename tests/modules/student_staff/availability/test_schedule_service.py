@@ -430,6 +430,58 @@ async def test_check_availability_for_ranges_derives_period_and_missing_staff() 
 
 
 @pytest.mark.anyio
+async def test_check_availability_for_ranges_groups_by_academic_period() -> None:
+    """Los rangos en periodos distintos consultan horarios por periodo."""
+    session = _make_session()
+    service = ScheduleService(session)
+    busy_schedule = SimpleNamespace(
+        class_blocks=[
+            _block(1, time(10, 30), time(11, 30), code="FIS101", name="Física")
+        ]
+    )
+    free_schedule = SimpleNamespace(class_blocks=[])
+    payload = AvailabilityRangesCheckRequest(
+        staff_ids=[1],
+        ranges=[
+            AvailabilityRangeItem(
+                range_id="first-semester",
+                start_datetime=datetime(2026, 3, 16, 10, 0),
+                end_datetime=datetime(2026, 3, 16, 12, 0),
+            ),
+            AvailabilityRangeItem(
+                range_id="second-semester",
+                start_datetime=datetime(2026, 8, 17, 10, 0),
+                end_datetime=datetime(2026, 8, 17, 12, 0),
+            ),
+        ],
+    )
+
+    with (
+        patch(GET_STAFF_FILTERS, new_callable=AsyncMock) as mock_staff,
+        patch(GET_SCHEDULES_BATCH, new_callable=AsyncMock) as mock_schedules,
+    ):
+        mock_staff.return_value = ([_staff(1)], [])
+        mock_schedules.side_effect = [{1: busy_schedule}, {1: free_schedule}]
+        response = await service.check_availability_for_ranges(payload)
+
+    assert mock_staff.await_count == 1
+    assert mock_schedules.await_count == 2
+    assert [call.args[1:] for call in mock_schedules.await_args_list] == [
+        ([1], 2026, 1),
+        ([1], 2026, 2),
+    ]
+    assert list(response.results) == ["first-semester", "second-semester"]
+    assert response.year == 2026
+    assert response.semester == 1
+    first = response.results["first-semester"][0]
+    second = response.results["second-semester"][0]
+    assert first.is_busy is True
+    assert first.overlapping_blocks[0].block_subject_code == "FIS101"
+    assert second.has_schedule is True
+    assert second.is_busy is False
+
+
+@pytest.mark.anyio
 async def test_upload_schedule_rejects_unsupported_extension() -> None:
     """Solo se aceptan archivos .xlsx o .xls."""
     service = ScheduleService(_make_session())
