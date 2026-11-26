@@ -1,6 +1,7 @@
 """Esquemas Pydantic del módulo application_call."""
 
 from app.modules.application_call.schemas.application_call_schema import (
+    ActivityWindow,
     ApplicationCallCreate,
     ApplicationCallResponse,
     ApplicationStatusUpdate,
@@ -19,6 +20,7 @@ from app.modules.application_call.schemas.invitation_schema import (
 )
 
 __all__ = [
+    "ActivityWindow",
     "ApplicationCallCreate",
     "ApplicationCallResponse",
     "ApplicationStatusUpdate",
