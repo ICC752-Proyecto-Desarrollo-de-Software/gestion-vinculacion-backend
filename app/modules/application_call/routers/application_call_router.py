@@ -8,10 +8,16 @@ postulaciones, confirmar selección).
 from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_schedule_service
+from app.api.dependencies import (
+    get_activity_lookup_service,
+    get_schedule_service,
+)
 from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
+from app.modules.activities.services.activity_lookup_service import (
+    ActivityLookupService,
+)
 from app.modules.application_call.schemas.application_call_schema import (
     ApplicationCallCreate,
     ApplicationCallResponse,
@@ -103,9 +109,14 @@ async def list_available_calls(
     db: AsyncSession = Depends(get_db),
     student: FirebaseUserSchema = Depends(student_staff_guard),
     schedule_service: ScheduleService = Depends(get_schedule_service),
+    activity_lookup_service: ActivityLookupService = Depends(
+        get_activity_lookup_service
+    ),
 ) -> list[AvailableCallResponse]:
     """Retorna las convocatorias abiertas visibles para el laborante autenticado."""
-    service = ApplicationCallService(db, None, None, schedule_service)
+    service = ApplicationCallService(
+        db, None, None, schedule_service, activity_lookup_service
+    )
     return await service.list_available_calls(student)
 
 
@@ -159,7 +170,11 @@ async def assign_staff_directly(
     calendar_service: CalendarService = Depends(get_calendar_service),
     notification_service: NotificationService = Depends(get_notification_service),
 ):
-    """Asigna un laborante directamente a la actividad sin pasar por convocatoria."""
+    """Asigna un laborante directamente a la actividad sin pasar por convocatoria.
+
+    La asignación directa no valida disponibilidad horaria: es una decisión manual
+    del coordinador y no forma parte del flujo de convocatorias.
+    """
     service = ApplicationCallService(db, calendar_service, notification_service)
     return await service.assign_staff_directly(activity_id, data)
 

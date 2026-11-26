@@ -124,11 +124,15 @@ class ApplicationCallService:
         calendar_service: CalendarService | None = None,
         notification_service: NotificationService | None = None,
         schedule_service: ScheduleService | None = None,
+        activity_lookup_service: ActivityLookupService | None = None,
     ) -> None:
         self.session = session
         self.calendar_service = calendar_service
         self.notification_service = notification_service
         self.schedule_service = schedule_service
+        self.activity_lookup_service = activity_lookup_service or ActivityLookupService(
+            session
+        )
 
     def _build_activity_info(self, activity: Activity) -> ActivityInfo:
         """Arma los datos planos de la actividad para los correos.
@@ -361,9 +365,9 @@ class ApplicationCallService:
             return []
 
         try:
-            activities = await ActivityLookupService(
-                self.session
-            ).get_activity_windows_by_ids(unique_ids)
+            activities = await self.activity_lookup_service.get_activity_windows_by_ids(
+                unique_ids
+            )
         except Exception as exc:  # noqa: BLE001  # Sin fechas no se aplica el filtro horario
             logger.debug(
                 "No se pudieron cargar las actividades de las convocatorias: {}", exc
@@ -1225,7 +1229,11 @@ class ApplicationCallService:
     async def assign_staff_directly(
         self, activity_id: str, data: DirectAssignmentRequest
     ):
-        """Asigna un laborante directamente a una actividad (sin convocatoria)."""
+        """Asigna un laborante directamente a una actividad (sin convocatoria).
+
+        La asignación directa no valida disponibilidad horaria: es una decisión
+        manual del coordinador y no forma parte del flujo de convocatorias.
+        """
         activity = await application_call_repository.get_activity_by_id(
             self.session, activity_id
         )

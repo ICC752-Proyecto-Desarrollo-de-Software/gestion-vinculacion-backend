@@ -135,11 +135,25 @@ def fake_schedule_service() -> MagicMock:
 
 
 @pytest.fixture
+def fake_activity_lookup_service() -> MagicMock:
+    """Servicio de consulta de actividades simulado con respuesta asíncrona."""
+    service = MagicMock()
+    service.get_activity_windows_by_ids = AsyncMock()
+    return service
+
+
+@pytest.fixture
 def service_with_schedule(
-    mock_session: AsyncMock, fake_schedule_service: MagicMock
+    mock_session: AsyncMock,
+    fake_schedule_service: MagicMock,
+    fake_activity_lookup_service: MagicMock,
 ) -> ApplicationCallService:
-    """Servicio de convocatorias con verificación horaria inyectada."""
-    return ApplicationCallService(mock_session, schedule_service=fake_schedule_service)
+    """Servicio de convocatorias con dependencias simuladas inyectadas."""
+    return ApplicationCallService(
+        mock_session,
+        schedule_service=fake_schedule_service,
+        activity_lookup_service=fake_activity_lookup_service,
+    )
 
 
 def _scheduled_activity(activity_id: str = "act-001") -> Activity:
@@ -1021,6 +1035,7 @@ async def test_list_available_calls_hides_conflicting_calls(
     firebase_user_student: FirebaseUserSchema,
     fake_staff_approved: MagicMock,
     fake_schedule_service: MagicMock,
+    fake_activity_lookup_service: MagicMock,
 ) -> None:
     """Las convocatorias con traslape no se muestran al laborante."""
     fake_schedule_service.check_availability_for_ranges.return_value = _ranges_response(
@@ -1030,14 +1045,9 @@ async def test_list_available_calls_hides_conflicting_calls(
         }
     )
 
-    with (
-        patch(
-            "app.modules.application_call.services.application_call_service.application_call_repository"
-        ) as mock_repo,
-        patch(
-            "app.modules.application_call.services.application_call_service.ActivityLookupService"
-        ) as mock_lookup_cls,
-    ):
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_available_calls = AsyncMock(
             return_value=[
@@ -1045,12 +1055,10 @@ async def test_list_available_calls_hides_conflicting_calls(
                 (_fake_available_call(2), None),
             ]
         )
-        mock_lookup_cls.return_value.get_activity_windows_by_ids = AsyncMock(
-            return_value={
-                "act-001": _scheduled_activity("act-001"),
-                "act-002": _scheduled_activity("act-002"),
-            }
-        )
+        fake_activity_lookup_service.get_activity_windows_by_ids.return_value = {
+            "act-001": _scheduled_activity("act-001"),
+            "act-002": _scheduled_activity("act-002"),
+        }
         result = await service_with_schedule.list_available_calls(firebase_user_student)
 
     assert [call.id_call for call in result] == [1]
@@ -1064,37 +1072,31 @@ async def test_list_available_calls_uses_single_batch(
     firebase_user_student: FirebaseUserSchema,
     fake_staff_approved: MagicMock,
     fake_schedule_service: MagicMock,
+    fake_activity_lookup_service: MagicMock,
 ) -> None:
     """Todas las convocatorias se verifican con una sola consulta de horarios."""
     fake_schedule_service.check_availability_for_ranges.return_value = _ranges_response(
         {f"act-{index:03d}": [_staff_result(10, is_busy=False)] for index in (1, 2, 3)}
     )
 
-    with (
-        patch(
-            "app.modules.application_call.services.application_call_service.application_call_repository"
-        ) as mock_repo,
-        patch(
-            "app.modules.application_call.services.application_call_service.ActivityLookupService"
-        ) as mock_lookup_cls,
-    ):
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
         mock_repo.get_staff_by_email = AsyncMock(return_value=fake_staff_approved)
         mock_repo.list_available_calls = AsyncMock(
             return_value=[(_fake_available_call(index), None) for index in (1, 2, 3)]
         )
-        mock_lookup_cls.return_value.get_activity_windows_by_ids = AsyncMock(
-            return_value={
-                f"act-{index:03d}": _scheduled_activity(f"act-{index:03d}")
-                for index in (1, 2, 3)
-            }
-        )
+        fake_activity_lookup_service.get_activity_windows_by_ids.return_value = {
+            f"act-{index:03d}": _scheduled_activity(f"act-{index:03d}")
+            for index in (1, 2, 3)
+        }
         result = await service_with_schedule.list_available_calls(firebase_user_student)
 
     assert [call.id_call for call in result] == [1, 2, 3]
     fake_schedule_service.check_availability_for_ranges.assert_awaited_once()
     payload = fake_schedule_service.check_availability_for_ranges.await_args.args[0]
     assert len(payload.ranges) == 3
-    mock_lookup_cls.return_value.get_activity_windows_by_ids.assert_awaited_once_with(
+    fake_activity_lookup_service.get_activity_windows_by_ids.assert_awaited_once_with(
         ["act-001", "act-002", "act-003"]
     )
 
