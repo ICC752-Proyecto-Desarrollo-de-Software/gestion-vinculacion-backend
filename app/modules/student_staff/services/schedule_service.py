@@ -17,6 +17,8 @@ from app.modules.student_staff.schemas.schedule_schema import (
     AcademicScheduleResponse,
     AvailabilityCheckRequest,
     AvailabilityCheckResponse,
+    AvailabilityRangesCheckRequest,
+    AvailabilityRangesCheckResponse,
     ClassBlockCreate,
     OverlappingBlockInfo,
     StaffAvailabilityResult,
@@ -560,6 +562,91 @@ class ScheduleService:
         return AvailabilityCheckResponse(
             start_datetime=start_datetime,
             end_datetime=end_datetime,
+            year=req_year,
+            semester=req_semester,
+            results=results,
+            missing_staff_ids=missing_ids,
+        )
+
+    async def check_availability_for_ranges(
+        self, payload: AvailabilityRangesCheckRequest
+    ) -> AvailabilityRangesCheckResponse:
+        """Verifica traslapes de varios rangos con una sola carga de horarios."""
+        first_start = min(item.start_datetime for item in payload.ranges)
+        default_year, default_semester = resolve_academic_period(first_start)
+        req_year = payload.year or default_year
+        req_semester = payload.semester or default_semester
+
+        (
+            staff_members,
+            missing_ids,
+        ) = await schedule_repository.get_staff_members_by_filters(
+            self.session,
+            staff_ids=payload.staff_ids,
+            degree_ids=None,
+            faculty_ids=None,
+        )
+
+        schedules_by_staff = (
+            await schedule_repository.get_schedules_by_staff_ids_and_period(
+                self.session,
+                [staff.id_staff for staff in staff_members],
+                req_year,
+                req_semester,
+            )
+        )
+
+        intervals_by_range = {
+            item.range_id: list(
+                iter_day_intervals(
+                    ensure_santiago(item.start_datetime),
+                    ensure_santiago(item.end_datetime),
+                )
+            )
+            for item in payload.ranges
+        }
+
+        results: dict[str, list[StaffAvailabilityResult]] = {
+            item.range_id: [] for item in payload.ranges
+        }
+
+        for staff in staff_members:
+            schedule = schedules_by_staff.get(staff.id_staff)
+            blocks = schedule.class_blocks if schedule else []
+
+            staff_name = None
+            staff_email = None
+            if staff.user:
+                staff_name = (
+                    f"{staff.user.user_name} {staff.user.user_lastname}".strip()
+                )
+                staff_email = staff.user.user_email
+
+            for item in payload.ranges:
+                overlapping_blocks = find_overlapping_blocks(
+                    blocks, intervals_by_range[item.range_id]
+                )
+                results[item.range_id].append(
+                    StaffAvailabilityResult(
+                        id_staff=staff.id_staff,
+                        staff_name=staff_name,
+                        staff_email=staff_email,
+                        has_schedule=schedule is not None,
+                        is_busy=bool(overlapping_blocks),
+                        overlapping_blocks=[
+                            OverlappingBlockInfo(
+                                block_subject_name=block.block_subject_name,
+                                block_subject_code=block.block_subject_code,
+                                block_weekday=block.block_weekday,
+                                block_start_time=block.block_start_time,
+                                block_end_time=block.block_end_time,
+                            )
+                            for block in overlapping_blocks
+                        ],
+                    )
+                )
+
+        return AvailabilityRangesCheckResponse(
             year=req_year,
             semester=req_semester,
             results=results,
