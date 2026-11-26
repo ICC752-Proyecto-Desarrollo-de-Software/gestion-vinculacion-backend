@@ -8,6 +8,7 @@ postulaciones, confirmar selección).
 from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_schedule_service
 from app.auth.guards.auth_guard import coordinator_guard, student_staff_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.database.session import get_db
@@ -26,6 +27,7 @@ from app.modules.application_call.schemas.application_call_schema import (
 from app.modules.application_call.services.application_call_service import (
     ApplicationCallService,
 )
+from app.modules.student_staff.services.schedule_service import ScheduleService
 from app.shared.calendar.services.calendar_service import (
     CalendarService,
     get_calendar_service,
@@ -63,16 +65,15 @@ async def create_application_call(
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
     calendar_service: CalendarService = Depends(get_calendar_service),
     notification_service: NotificationService = Depends(get_notification_service),
+    schedule_service: ScheduleService = Depends(get_schedule_service),
 ) -> ApplicationCallResponse:
     """Abre una convocatoria asociada a una actividad.
 
     `degree_ids` define las carreras habilitadas; si viene vacío o nulo, la
     convocatoria aplica a todas las carreras.
     """
-    from app.modules.student_staff.services.schedule_service import ScheduleService
-
     service = ApplicationCallService(
-        db, calendar_service, notification_service, ScheduleService(db)
+        db, calendar_service, notification_service, schedule_service
     )
     return await service.create_call(data)
 
@@ -101,11 +102,10 @@ async def list_application_calls(
 async def list_available_calls(
     db: AsyncSession = Depends(get_db),
     student: FirebaseUserSchema = Depends(student_staff_guard),
+    schedule_service: ScheduleService = Depends(get_schedule_service),
 ) -> list[AvailableCallResponse]:
     """Retorna las convocatorias abiertas visibles para el laborante autenticado."""
-    from app.modules.student_staff.services.schedule_service import ScheduleService
-
-    service = ApplicationCallService(db, None, None, ScheduleService(db))
+    service = ApplicationCallService(db, None, None, schedule_service)
     return await service.list_available_calls(student)
 
 
@@ -191,6 +191,7 @@ async def create_application(
     data: CallApplicationCreate,
     db: AsyncSession = Depends(get_db),
     student: FirebaseUserSchema = Depends(student_staff_guard),
+    schedule_service: ScheduleService = Depends(get_schedule_service),
 ) -> CallApplicationResponse:
     """Registra (o actualiza) la respuesta del laborante en la convocatoria.
 
@@ -198,9 +199,7 @@ async def create_application(
     abierta, el laborante puede cambiarla. Requiere perfil aprobado y carrera
     habilitada.
     """
-    from app.modules.student_staff.services.schedule_service import ScheduleService
-
-    service = ApplicationCallService(db, None, None, ScheduleService(db))
+    service = ApplicationCallService(db, None, None, schedule_service)
     return await service.create_application(student, call_id, data)
 
 

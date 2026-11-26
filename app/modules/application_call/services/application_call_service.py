@@ -61,6 +61,10 @@ from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
     StudentStaff,
 )
+from app.modules.student_staff.schemas.schedule_schema import (
+    AvailabilityRangeItem,
+    AvailabilityRangesCheckRequest,
+)
 from app.shared.calendar.services.calendar_service import CalendarService
 from app.shared.notifications.schemas.notification_schema import (
     ActivityInfo,
@@ -242,11 +246,6 @@ class ApplicationCallService:
         """
         if not windows or not staff_ids or self.schedule_service is None:
             return {}
-
-        from app.modules.student_staff.schemas.schedule_schema import (
-            AvailabilityRangeItem,
-            AvailabilityRangesCheckRequest,
-        )
 
         payload = AvailabilityRangesCheckRequest(
             staff_ids=sorted(set(staff_ids)),

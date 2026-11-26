@@ -26,3 +26,12 @@ async def get_activity_recipients_provider(
     )
 
     return ApplicationCallService(db).list_activity_recipients
+
+
+async def get_schedule_service(
+    db: AsyncSession = Depends(get_db),
+) -> object:
+    """Entrega el servicio de disponibilidad horaria de los laborantes."""
+    from app.modules.student_staff.services.schedule_service import ScheduleService
+
+    return ScheduleService(db)
