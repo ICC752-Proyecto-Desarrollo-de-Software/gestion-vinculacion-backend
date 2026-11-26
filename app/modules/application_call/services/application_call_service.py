@@ -642,30 +642,33 @@ class ApplicationCallService:
 
         Raises:
             HTTPException: 404 si la actividad no existe; 400 si una carrera o facultad
-                no existe; 503 si no se puede verificar la disponibilidad horaria.
+                no existe; 503 si falla la disponibilidad horaria o la expansión de
+                facultades a carreras.
         """
         activity = await self._validate_activity_and_degrees(data)
 
         # Expandir facultades -> carreras y unificar con degree_ids
         degree_ids_set: set[int] = set(data.degree_ids or [])
-        if getattr(data, "faculty_ids", None):
-            get_degrees_by_faculty_ids = getattr(
-                application_call_repository, "get_degrees_by_faculty_ids", None
-            )
-            if callable(get_degrees_by_faculty_ids):
-                try:
-                    maybe = get_degrees_by_faculty_ids(self.session, data.faculty_ids)
-                    if hasattr(maybe, "__await__"):
-                        degrees_from_faculties = await maybe
-                    else:
-                        degrees_from_faculties = maybe
-                    if degrees_from_faculties:
-                        for degree in degrees_from_faculties:
-                            degree_id = getattr(degree, "id_degree", degree)
-                            if degree_id is not None:
-                                degree_ids_set.add(degree_id)
-                except Exception as exc:  # noqa: BLE001  # Fallback opcional: si falla la expansión de faculty_ids a carreras, se usan únicamente degree_ids
-                    logger.debug("No se pudo expandir faculty_ids a carreras: {}", exc)
+        if data.faculty_ids:
+            try:
+                degrees_from_faculties = (
+                    await application_call_repository.get_degrees_by_faculty_ids(
+                        self.session, data.faculty_ids
+                    )
+                )
+            except Exception as exc:
+                logger.exception(
+                    "No se pudieron expandir las facultades {} a carreras",
+                    data.faculty_ids,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="No se pudieron resolver las carreras de las facultades indicadas.",
+                ) from exc
+            for degree in degrees_from_faculties:
+                degree_id = getattr(degree, "id_degree", degree)
+                if degree_id is not None:
+                    degree_ids_set.add(degree_id)
 
         final_degree_ids = sorted(degree_ids_set)
 

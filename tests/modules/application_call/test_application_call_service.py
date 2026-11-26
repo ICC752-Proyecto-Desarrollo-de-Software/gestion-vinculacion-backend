@@ -1219,3 +1219,77 @@ async def test_list_calls_uses_batched_count_query(
     assert result[0].counts.en_espera == 0
     assert result[1].counts.en_espera == 1
     assert result[1].counts.aceptada == 0
+
+
+@pytest.mark.anyio
+async def test_create_call_expands_faculty_ids_to_degree_ids(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_activity: MagicMock,
+) -> None:
+    """Valida que las facultades se expandan a carreras antes de guardar."""
+    data = ApplicationCallCreate(activity_id="act-001", degree_ids=[9], faculty_ids=[3])
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_activity_by_id = AsyncMock(return_value=fake_activity)
+        mock_repo.get_faculties_by_ids = AsyncMock(
+            return_value=[MagicMock(id_faculty=3)]
+        )
+        mock_repo.get_degrees_by_ids = AsyncMock(return_value=[MagicMock(id_degree=9)])
+        mock_repo.get_degrees_by_faculty_ids = AsyncMock(
+            return_value=[MagicMock(id_degree=11), MagicMock(id_degree=12)]
+        )
+        mock_repo.get_eligible_staff_by_degree_ids = AsyncMock(return_value=[])
+        created_call = MagicMock(spec=ApplicationCall)
+        created_call.id_call = 1
+        created_call.call_id_activity = "act-001"
+        created_call.call_status = CallStatus.OPEN
+        created_call.call_created_at = MagicMock()
+        created_call.degrees = []
+        mock_repo.create_call = AsyncMock(return_value=created_call)
+        mock_repo.create_call_degree = AsyncMock()
+        mock_repo.get_call_by_id = AsyncMock(return_value=created_call)
+        mock_repo.count_applications_by_call = AsyncMock(return_value={})
+
+        await service.create_call(data)
+
+        mock_repo.get_degrees_by_faculty_ids.assert_awaited_once_with(mock_session, [3])
+        assert [
+            call.args[2] for call in mock_repo.create_call_degree.await_args_list
+        ] == [9, 11, 12]
+        mock_session.commit.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_create_call_faculty_expansion_failure_returns_503(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+    fake_activity: MagicMock,
+) -> None:
+    """Valida que un fallo al expandir facultades impida abrir la convocatoria."""
+    data = ApplicationCallCreate(activity_id="act-001", degree_ids=[], faculty_ids=[3])
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.get_activity_by_id = AsyncMock(return_value=fake_activity)
+        mock_repo.get_faculties_by_ids = AsyncMock(
+            return_value=[MagicMock(id_faculty=3)]
+        )
+        mock_repo.get_degrees_by_faculty_ids = AsyncMock(
+            side_effect=RuntimeError("db caída")
+        )
+        mock_repo.create_call = AsyncMock()
+
+        with pytest.raises(HTTPException) as exc:
+            await service.create_call(data)
+
+        assert exc.value.status_code == 503
+        assert exc.value.detail == (
+            "No se pudieron resolver las carreras de las facultades indicadas."
+        )
+        mock_repo.create_call.assert_not_awaited()
+
+    mock_session.commit.assert_not_called()
