@@ -1175,3 +1175,47 @@ async def test_list_activity_staff_by_staff_joins_call_and_orders_desc() -> None
     assert "application_calls.call_status" in sql
     assert "activity_staff.act_staff_id_staff" in sql
     assert "ORDER BY activity_staff.act_staff_assigned_at DESC" in sql
+
+
+@pytest.mark.anyio
+async def test_list_calls_uses_batched_count_query(
+    service: ApplicationCallService,
+    mock_session: AsyncMock,
+) -> None:
+    """Valida que list_calls obtenga todos los conteos con una sola consulta."""
+    first_call = MagicMock(spec=ApplicationCall)
+    first_call.id_call = 1
+    first_call.call_id_activity = "act-001"
+    first_call.call_status = CallStatus.OPEN
+    first_call.call_created_at = datetime(2026, 3, 16, tzinfo=UTC)
+    first_call.degrees = []
+
+    second_call = MagicMock(spec=ApplicationCall)
+    second_call.id_call = 2
+    second_call.call_id_activity = "act-002"
+    second_call.call_status = CallStatus.CLOSED
+    second_call.call_created_at = datetime(2026, 3, 17, tzinfo=UTC)
+    second_call.degrees = []
+
+    with patch(
+        "app.modules.application_call.services.application_call_service.application_call_repository"
+    ) as mock_repo:
+        mock_repo.list_calls = AsyncMock(return_value=[first_call, second_call])
+        mock_repo.count_applications_by_calls = AsyncMock(
+            return_value={1: {"aceptada": 2}, 2: {"en_espera": 1}}
+        )
+        mock_repo.count_applications_by_call = AsyncMock(return_value={})
+
+        result = await service.list_calls()
+
+        mock_repo.list_calls.assert_awaited_once_with(mock_session)
+        mock_repo.count_applications_by_calls.assert_awaited_once_with(
+            mock_session, [1, 2]
+        )
+        mock_repo.count_applications_by_call.assert_not_awaited()
+
+    assert [call.id_call for call in result] == [1, 2]
+    assert result[0].counts.aceptada == 2
+    assert result[0].counts.en_espera == 0
+    assert result[1].counts.en_espera == 1
+    assert result[1].counts.aceptada == 0

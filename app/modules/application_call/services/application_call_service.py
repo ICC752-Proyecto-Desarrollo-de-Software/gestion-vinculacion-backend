@@ -438,6 +438,16 @@ class ApplicationCallService:
             degree_name=staff.degree.degree_name if staff and staff.degree else None,
         )
 
+    @staticmethod
+    def _counts_from_raw(raw: dict[str, int]) -> CallCounts:
+        """Convierte un conteo crudo por estado en CallCounts."""
+        return CallCounts(
+            aceptada=raw.get("aceptada", 0),
+            rechazada=raw.get("rechazada", 0),
+            seleccionada=raw.get("seleccionada", 0),
+            en_espera=raw.get("en_espera", 0),
+        )
+
     async def _get_counts(self, call_id: int) -> CallCounts:
         """Obtiene los conteos de postulaciones de una convocatoria por estado.
 
@@ -450,12 +460,7 @@ class ApplicationCallService:
         raw = await application_call_repository.count_applications_by_call(
             self.session, call_id
         )
-        return CallCounts(
-            aceptada=raw.get("aceptada", 0),
-            rechazada=raw.get("rechazada", 0),
-            seleccionada=raw.get("seleccionada", 0),
-            en_espera=raw.get("en_espera", 0),
-        )
+        return self._counts_from_raw(raw)
 
     # --------------------------------------------------------------------------
     # Métodos privados de obtención y validación
@@ -756,10 +761,20 @@ class ApplicationCallService:
             list[ApplicationCallResponse]: Convocatorias ordenadas por fecha de creación.
         """
         calls = await application_call_repository.list_calls(self.session)
+        call_ids = [call.id_call for call in calls]
+        counts_by_call = (
+            await application_call_repository.count_applications_by_calls(
+                self.session, call_ids
+            )
+            if call_ids
+            else {}
+        )
         responses = []
         for call in calls:
             response = self._build_call_response(call)
-            response.counts = await self._get_counts(call.id_call)
+            response.counts = self._counts_from_raw(
+                counts_by_call.get(call.id_call, {})
+            )
             responses.append(response)
         return responses
 

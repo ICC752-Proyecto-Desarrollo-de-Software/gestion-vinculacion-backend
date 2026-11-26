@@ -625,6 +625,41 @@ async def count_applications_by_call(
     return {str(status.value): total for status, total in result.all()}
 
 
+async def count_applications_by_calls(
+    session: AsyncSession, call_ids: Sequence[int]
+) -> dict[int, dict[str, int]]:
+    """Cuenta las postulaciones de varias convocatorias agrupadas por estado.
+
+    Args:
+        session (AsyncSession): Sesión asíncrona de base de datos.
+        call_ids (Sequence[int]): Identificadores de las convocatorias a contar.
+
+    Returns:
+        dict[int, dict[str, int]]: Conteo por convocatoria y estado; las claves sin
+            postulaciones no aparecen.
+    """
+    if not call_ids:
+        return {}
+
+    stmt = (
+        select(
+            CallApplication.application_id_call,
+            CallApplication.application_status,
+            func.count().label("total"),
+        )
+        .where(CallApplication.application_id_call.in_(set(call_ids)))
+        .group_by(
+            CallApplication.application_id_call,
+            CallApplication.application_status,
+        )
+    )
+    result = await session.execute(stmt)
+    counts: dict[int, dict[str, int]] = {call_id: {} for call_id in call_ids}
+    for call_id, status, total in result.all():
+        counts.setdefault(call_id, {})[str(status.value)] = total
+    return counts
+
+
 # --------------------------------------------------------------------------
 # Selección (activity_staff)
 # --------------------------------------------------------------------------
