@@ -33,6 +33,7 @@ from app.modules.student_staff.models.student_staff_model import (
 )
 from app.shared.notifications.schemas.notification_schema import (
     ActivityInfo,
+    ActivityInvitationPayload,
     StaffAssignedPayload,
 )
 
@@ -306,9 +307,11 @@ class InvitationService:
         )
         await self._ensure_no_active_participation(activity_id, staff_list)
         self._ensure_no_accepted_invitation(staff_list, existing_invitations)
-        return await self._create_or_resend_invitations(
+        responses = await self._create_or_resend_invitations(
             activity, staff_list, existing_invitations, now
         )
+        self._notify_invitations(activity, staff_list)
+        return responses
 
     async def list_my_invitations(
         self, firebase_user: FirebaseUserSchema
@@ -487,6 +490,34 @@ class InvitationService:
     def _build_activity_info(self, activity: Activity) -> ActivityInfo:
         """Arma la ficha de la actividad para los correos (ver `build_activity_info`)."""
         return build_activity_info(activity, self.calendar_service)
+
+    def _notify_invitations(
+        self, activity: Activity, staff_list: list[StudentStaff]
+    ) -> None:
+        """Encola el correo de invitación a todos los laborantes invitados o reinvitados.
+
+        Se invoca una vez por solicitud, tras confirmar la transacción, para
+        leer Calendar una sola vez. Nunca propaga errores.
+        """
+        if self.notification_service is None:
+            return
+        try:
+            recipients = [
+                recipient
+                for staff in staff_list
+                if (recipient := recipient_from_staff(staff)) is not None
+            ]
+            if not recipients:
+                return
+            payload = ActivityInvitationPayload(
+                activity=self._build_activity_info(activity)
+            )
+            self.notification_service.notify_activity_invitation(recipients, payload)
+        except Exception:  # noqa: BLE001  # Un fallo de notificación nunca debe romper la invitación
+            logger.exception(
+                "No se pudo notificar la invitación a la actividad {}",
+                activity.id_activity,
+            )
 
     async def _notify_invitation_accepted(
         self, activity: Activity, staff: StudentStaff

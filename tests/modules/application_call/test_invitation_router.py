@@ -6,7 +6,7 @@ validación de payloads con Pydantic y autorización por roles.
 
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +23,15 @@ from app.modules.application_call.schemas.invitation_schema import (
     InvitationActivityResponse,
     InvitationResponse,
 )
+from app.shared.calendar.services.calendar_service import (
+    CalendarService,
+    get_calendar_service,
+)
+from app.shared.notifications.services.email_sender_service import get_email_sender
+from app.shared.notifications.services.notification_service import (
+    NotificationService,
+)
+from tests.conftest import InMemoryEmailSender
 
 SERVICE_PATH = (
     "app.modules.application_call.routers.invitation_router.InvitationService"
@@ -86,10 +95,14 @@ def _invitation_response(
 def test_create_invitations_success(
     client: TestClient,
     coordinator_user: FirebaseUserSchema,
+    memory_email_sender: InMemoryEmailSender,
 ) -> None:
-    """Valida que POST / con coordinador delegue y responda 201."""
+    """Valida que POST / con coordinador delegue, inyecte Calendar y notificaciones y responda 201."""
     app.dependency_overrides[coordinator_guard] = lambda: coordinator_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
+    app.dependency_overrides[get_email_sender] = lambda: memory_email_sender
+    calendar = MagicMock(spec=CalendarService)
+    app.dependency_overrides[get_calendar_service] = lambda: calendar
 
     with patch(SERVICE_PATH) as mock_service:
         mock_service.return_value.create_invitations = AsyncMock(
@@ -107,6 +120,9 @@ def test_create_invitations_success(
         mock_service.return_value.create_invitations.assert_awaited_once_with(
             "act-001", [10]
         )
+        kwargs = mock_service.call_args.kwargs
+        assert kwargs["calendar_service"] is calendar
+        assert isinstance(kwargs["notification_service"], NotificationService)
 
 
 def test_create_invitations_invalid_body(
