@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
     ActivityInfo,
+    ActivityInvitationPayload,
     ActivityRescheduledPayload,
     CallOpenedPayload,
     NotificationPayload,
@@ -109,6 +110,13 @@ _TEMPLATES: dict[type, tuple[str, Callable[..., str]]] = {
     StaffAssignedPayload: (
         "staff_assigned",
         lambda p: f"Confirmado: quedaste asignado/a a {p.activity.title}",
+    ),
+    ActivityInvitationPayload: (
+        "activity_invitation",
+        lambda p: (
+            f"Invitación a actividad: {p.activity.title}"
+            f" ({format_date_es(p.activity.start_datetime)})"
+        ),
     ),
     ActivityCancelledPayload: (
         "activity_cancelled",
