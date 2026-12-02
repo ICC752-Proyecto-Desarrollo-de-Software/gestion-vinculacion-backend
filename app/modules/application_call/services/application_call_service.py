@@ -60,6 +60,10 @@ from app.modules.application_call.schemas.application_call_schema import (
     MyActivityResponse,
     StaffForAssignmentResponse,
 )
+from app.modules.application_call.services.notification_builder_service import (
+    build_activity_info,
+    recipient_from_staff,
+)
 from app.modules.student_staff.models.student_staff_model import (
     StaffStatus,
     StudentStaff,
@@ -86,19 +90,6 @@ if TYPE_CHECKING:
         StaffAvailabilityResult,
     )
     from app.modules.student_staff.services.schedule_service import ScheduleService
-
-
-def _recipient_from_staff(staff: StudentStaff) -> RecipientInfo | None:
-    """Convierte un laborante en destinatario de correo.
-
-    Returns:
-        RecipientInfo | None: None si el laborante no tiene usuario o correo.
-    """
-    user = staff.user
-    if user is None or not user.user_email:
-        return None
-    name = f"{user.user_name} {user.user_lastname}".strip()
-    return RecipientInfo(name=name, email=user.user_email)
 
 
 def _is_activity_scheduled(activity: Activity) -> bool:
@@ -135,53 +126,8 @@ class ApplicationCallService:
         )
 
     def _build_activity_info(self, activity: Activity) -> ActivityInfo:
-        """Arma los datos planos de la actividad para los correos.
-
-        Lee título, descripción y lugar desde Google Calendar; si falla o no hay
-        servicio de Calendar, usa un título genérico y deja el resto vacío.
-        """
-        title = f"Actividad ({activity.activity_type.value})"
-        description = ""
-        location = ""
-        if self.calendar_service is not None:
-            try:
-                event = self.calendar_service.get_event(activity.id_activity)
-                title = event.summary or title
-                description = event.description or ""
-                location = event.location or ""
-            except Exception as exc:  # noqa: BLE001  # Cualquier fallo de Calendar (DNS, token) usa el respaldo; el correo se envía igual
-                logger.warning(
-                    "No se pudo leer Calendar para notificar la actividad {}: {}",
-                    activity.id_activity,
-                    exc,
-                )
-        coordinator_user = (
-            activity.coordinator.user
-            if getattr(activity, "coordinator", None)
-            else None
-        )
-        coordinator_name = None
-        coordinator_email = None
-        if coordinator_user is not None:
-            name_val = getattr(coordinator_user, "user_name", None)
-            last_val = getattr(coordinator_user, "user_lastname", None)
-            if isinstance(name_val, str) and isinstance(last_val, str):
-                coordinator_name = f"{name_val} {last_val}".strip()
-            email_val = getattr(coordinator_user, "user_email", None)
-            if isinstance(email_val, str):
-                coordinator_email = email_val
-        return ActivityInfo(
-            title=title,
-            activity_id=activity.id_activity,
-            description=description,
-            location=location,
-            activity_type=activity.activity_type.value,
-            start_datetime=activity.activity_start_datetime,
-            end_datetime=activity.activity_end_datetime,
-            hourly_payment=activity.activity_hourly_payment,
-            coordinator_name=coordinator_name,
-            coordinator_email=coordinator_email,
-        )
+        """Arma la ficha de la actividad para los correos (ver `build_activity_info`)."""
+        return build_activity_info(activity, self.calendar_service)
 
     def _recipients_for_assignment(
         self, staff_list: list[StudentStaff]
@@ -196,7 +142,7 @@ class ApplicationCallService:
         recipients: list[RecipientInfo] = []
         for staff in staff_list:
             try:
-                recipient = _recipient_from_staff(staff)
+                recipient = recipient_from_staff(staff)
             except Exception:  # noqa: BLE001  # Un destinatario inválido no debe romper la asignación
                 logger.exception("No se pudo armar el destinatario de la asignación")
                 continue
@@ -740,7 +686,7 @@ class ApplicationCallService:
                 recipients = [
                     recipient
                     for staff in eligible_staff_list
-                    if (recipient := _recipient_from_staff(staff)) is not None
+                    if (recipient := recipient_from_staff(staff)) is not None
                 ]
                 names_by_id = {
                     link.call_degree_id_degree: link.degree.degree_name
@@ -1296,6 +1242,6 @@ class ApplicationCallService:
         for row in rows:
             if row.act_staff_attended is False:
                 continue
-            if (recipient := _recipient_from_staff(row.student_staff)) is not None:
+            if (recipient := recipient_from_staff(row.student_staff)) is not None:
                 recipients.append(recipient)
         return recipients
