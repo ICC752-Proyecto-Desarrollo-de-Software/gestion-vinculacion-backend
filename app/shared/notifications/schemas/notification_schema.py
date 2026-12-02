@@ -82,6 +82,12 @@ class StaffAssignedPayload(BaseModel):
     via_call: bool
 
 
+class ActivityInvitationPayload(BaseModel):
+    """Invitación directa de un coordinador a una actividad (pendiente de respuesta)."""
+
+    activity: ActivityInfo
+
+
 class ActivityCancelledPayload(BaseModel):
     """Actividad cancelada."""
 
@@ -99,6 +105,7 @@ class ActivityRescheduledPayload(BaseModel):
 NotificationPayload = (
     CallOpenedPayload
     | StaffAssignedPayload
+    | ActivityInvitationPayload
     | ActivityCancelledPayload
     | ActivityRescheduledPayload
 )

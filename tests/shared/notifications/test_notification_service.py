@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
     ActivityInfo,
+    ActivityInvitationPayload,
     CallOpenedPayload,
     RecipientInfo,
     StaffAssignedPayload,
@@ -217,6 +218,45 @@ async def test_notify_other_payloads_do_not_attach_calendar(
         part for part in msg.walk() if part.get_content_type() == "text/calendar"
     ]
     assert len(calendar_parts) == 0
+
+
+@pytest.mark.anyio
+async def test_notify_activity_invitation_sends_one_plain_message_per_recipient(
+    memory_email_sender: InMemoryEmailSender,
+) -> None:
+    """Valida que la invitación genere un mensaje por destinatario único, con Reply-To y sin text/calendar."""
+    background_tasks = BackgroundTasks()
+    service = NotificationService(background_tasks, memory_email_sender)
+    payload = ActivityInvitationPayload(
+        activity=ActivityInfo(
+            title="Taller Invitado",
+            activity_id="act-inv",
+            activity_type="Taller",
+            start_datetime=datetime(2026, 11, 10, 9, 0),
+            end_datetime=datetime(2026, 11, 10, 11, 0),
+            coordinator_email="coord@ufrontera.cl",
+        )
+    )
+    recipients = [
+        RecipientInfo(name="Ana", email="a@x.cl"),
+        RecipientInfo(name="Ana", email="A@x.cl"),
+        RecipientInfo(name="Beto", email="b@x.cl"),
+    ]
+
+    service.notify_activity_invitation(recipients, payload)
+
+    assert len(background_tasks.tasks) == 1
+    await background_tasks()
+    assert len(memory_email_sender.sent) == 2
+    for message, email in zip(memory_email_sender.sent, ["a@x.cl", "b@x.cl"]):
+        assert email in message["To"]
+        assert message["Reply-To"] == "coord@ufrontera.cl"
+        assert message.get_content_type() == "multipart/alternative"
+        assert not [
+            part
+            for part in message.walk()
+            if part.get_content_type() == "text/calendar"
+        ]
 
 
 @pytest.mark.anyio

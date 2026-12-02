@@ -13,6 +13,7 @@ import pytest
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
     ActivityInfo,
+    ActivityInvitationPayload,
     ActivityRescheduledPayload,
     CallOpenedPayload,
     RecipientInfo,
@@ -102,6 +103,11 @@ def test_format_date_clp_and_sanitize_header() -> None:
             ["El coordinador te asignó directamente"],
         ),
         (
+            ActivityInvitationPayload(activity=_activity()),
+            "Invitación a actividad: Feria Científica (10 de noviembre de 2026)",
+            ["El coordinador te invitó a participar", INVITATIONS_URL],
+        ),
+        (
             ActivityCancelledPayload(activity=_activity()),
             "Actividad cancelada: Feria Científica (10 de noviembre de 2026)",
             ["cancelada"],
@@ -124,6 +130,7 @@ def test_render_each_notification_type(
     payload: (
         CallOpenedPayload
         | StaffAssignedPayload
+        | ActivityInvitationPayload
         | ActivityCancelledPayload
         | ActivityRescheduledPayload
     ),
@@ -147,6 +154,17 @@ def test_render_each_notification_type(
         assert "Añadir a Google Calendar" in out.text
     else:
         assert "calendar.google.com" not in out.html
+
+
+def test_activity_invitation_is_pending_and_not_an_assignment() -> None:
+    """Valida que la invitación se presente como pendiente y nunca como asignación confirmada."""
+    out = TemplateRenderer(INVITATIONS_URL).render(
+        ActivityInvitationPayload(activity=_activity()),
+        RecipientInfo(name="Ana Pérez", email="ana@ufromail.cl"),
+    )
+    for body in (out.html, out.text):
+        assert "queda pendiente hasta que la aceptes o la rechaces" in body
+        assert "asignado/a" not in body
 
 
 def test_build_google_calendar_url_encodes_parameters() -> None:

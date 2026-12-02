@@ -7,6 +7,7 @@ from loguru import logger
 from app.core.config import settings
 from app.shared.notifications.schemas.notification_schema import (
     ActivityCancelledPayload,
+    ActivityInvitationPayload,
     ActivityRescheduledPayload,
     CallOpenedPayload,
     NotificationPayload,
@@ -46,6 +47,12 @@ class NotificationService:
         self, recipients: list[RecipientInfo], payload: StaffAssignedPayload
     ) -> None:
         """Notifica la asignación de un laborante a una actividad."""
+        self._enqueue(recipients, payload)
+
+    def notify_activity_invitation(
+        self, recipients: list[RecipientInfo], payload: ActivityInvitationPayload
+    ) -> None:
+        """Notifica a los laborantes invitados directamente a una actividad."""
         self._enqueue(recipients, payload)
 
     def notify_activity_cancelled(

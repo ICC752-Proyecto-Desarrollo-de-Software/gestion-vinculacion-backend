@@ -1,0 +1,8 @@
+{% extends "base.html.j2" %}
+{% block title %}Invitación a actividad{% endblock %}
+{% block content %}
+<p style="margin:0 0 8px 0;">El coordinador te invitó a participar en la siguiente actividad.</p>
+{% include "_activity_details.html.j2" %}
+<p style="margin:0 0 8px 0;">La invitación queda pendiente hasta que la aceptes o la rechaces.</p>
+<p style="margin:0;">Revisa y responde la invitación aquí: <a href="{{ invitations_url }}" style="color:#1d4ed8;">{{ invitations_url }}</a></p>
+{% endblock %}

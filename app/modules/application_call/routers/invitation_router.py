@@ -37,9 +37,15 @@ async def create_invitations(
     data: InvitationCreateRequest,
     db: AsyncSession = Depends(get_db),
     coordinator: FirebaseUserSchema = Depends(coordinator_guard),
+    calendar_service: CalendarService = Depends(get_calendar_service),
+    notification_service: NotificationService = Depends(get_notification_service),
 ) -> list[InvitationResponse]:
     """Crea invitaciones nuevas o reenvía las existentes a los laborantes indicados."""
-    service = InvitationService(db)
+    service = InvitationService(
+        db,
+        calendar_service=calendar_service,
+        notification_service=notification_service,
+    )
     return await service.create_invitations(data.activity_id, data.staff_ids)
 
 
