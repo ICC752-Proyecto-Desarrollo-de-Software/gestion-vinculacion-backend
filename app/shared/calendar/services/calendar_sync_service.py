@@ -1,26 +1,60 @@
-"""Servicio de reconciliación incremental de eventos de Google Calendar hacia PostgreSQL.
+"""Servicio de reconciliación incremental de eventos de Google Calendar.
 
 Maneja la recepción de pings de notificación push, consulta los cambios producidos
-en Google Calendar y delega la actualización de la tabla `activities` a ActivitySyncService.
-Re-exporta las funciones de conciliación para preservar total compatibilidad con tests y llamadas existentes.
+en Google Calendar de forma no bloqueante y delega la actualización de actividades
+al reconciliador inyectado mediante `ActivityReconcilerProtocol`.
 """
+
+import asyncio
+from collections.abc import Callable
+from typing import Any, Protocol
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.activities.services.activity_sync_service import (
-    ActivitySyncService,
-    _handle_cancelled_event,
-    _handle_existing_event_update,
-    _handle_new_external_event,
-    parse_event_datetime,
-    reconcile_event_by_id,
-    reconcile_single_event,
-    resolve_coordinator_by_email,
-)
-from app.shared.calendar.services.calendar_service import (
-    CalendarService,
-)
+from app.shared.calendar.services.calendar_service import CalendarService
+
+
+class ActivityReconcilerProtocol(Protocol):
+    """Contrato mínimo que debe implementar el reconciliador de actividades."""
+
+    activity_repo: Any
+
+    async def reconcile_single_event(
+        self,
+        raw_event: dict[str, Any],
+        calendar_service: CalendarService,
+    ) -> None:
+        """Reconcilia un evento crudo recibido en la sincronización incremental."""
+        ...
+
+    async def reconcile_event_by_id(
+        self,
+        event_id: str,
+        calendar_service: CalendarService,
+    ) -> None:
+        """Consulta y reconcilia un evento individual por su identificador."""
+        ...
+
+
+ReconcilerFactory = Callable[
+    [AsyncSession, CalendarService], ActivityReconcilerProtocol
+]
+
+_reconciler_factory: ReconcilerFactory | None = None
+
+
+def register_activity_reconciler_factory(factory: ReconcilerFactory) -> None:
+    """Registra la fábrica por defecto para instanciar el reconciliador de actividades.
+
+    Permite desacoplar `app/shared/calendar` de `app/modules/activities`, siendo
+    configurada desde la capa de composición de la aplicación (`app/api`).
+
+    Args:
+        factory (ReconcilerFactory): Función que construye un `ActivityReconcilerProtocol`.
+    """
+    global _reconciler_factory
+    _reconciler_factory = factory
 
 
 class CalendarSyncService:
@@ -30,20 +64,28 @@ class CalendarSyncService:
         self,
         db: AsyncSession,
         calendar_service: CalendarService,
-        activity_sync_service: ActivitySyncService | None = None,
+        activity_sync_service: ActivityReconcilerProtocol | None = None,
     ) -> None:
         """Inicializa el servicio con sus dependencias.
 
         Args:
             db (AsyncSession): Sesión activa de base de datos.
             calendar_service (CalendarService): Cliente adaptador de Google Calendar.
-            activity_sync_service (ActivitySyncService | None): Servicio de conciliación de actividades.
+            activity_sync_service (ActivityReconcilerProtocol | None): Reconciliador de actividades.
+
+        Raises:
+            RuntimeError: Si no se pasó reconciliador ni se registró una fábrica global.
         """
         self.db = db
         self.calendar_service = calendar_service
-        self.activity_sync_service = activity_sync_service or ActivitySyncService(
-            db, calendar_service
-        )
+        if activity_sync_service is not None:
+            self.activity_sync_service = activity_sync_service
+        elif _reconciler_factory is not None:
+            self.activity_sync_service = _reconciler_factory(db, calendar_service)
+        else:
+            raise RuntimeError(
+                "No se ha configurado un reconciliador de actividades para CalendarSyncService."
+            )
         self.activity_repo = self.activity_sync_service.activity_repo
 
     async def process_notification(self, sync_token: str | None = None) -> str | None:
@@ -56,7 +98,8 @@ class CalendarSyncService:
             str | None: Nuevo token de sincronización `nextSyncToken` para futuras llamadas.
         """
         try:
-            items, next_token = self.calendar_service.list_events_incremental(
+            items, next_token = await asyncio.to_thread(
+                self.calendar_service.list_events_incremental,
                 sync_token=sync_token,
                 show_deleted=True,
             )
@@ -86,13 +129,8 @@ class CalendarSyncService:
 
 
 __all__ = [
-    "ActivitySyncService",
+    "ActivityReconcilerProtocol",
     "CalendarSyncService",
-    "_handle_cancelled_event",
-    "_handle_existing_event_update",
-    "_handle_new_external_event",
-    "parse_event_datetime",
-    "reconcile_event_by_id",
-    "reconcile_single_event",
-    "resolve_coordinator_by_email",
+    "ReconcilerFactory",
+    "register_activity_reconciler_factory",
 ]

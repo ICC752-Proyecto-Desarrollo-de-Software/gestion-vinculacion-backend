@@ -46,3 +46,23 @@ async def get_schedule_service(
     from app.modules.student_staff.services.schedule_service import ScheduleService
 
     return ScheduleService(db)
+
+
+def configure_calendar_reconciler() -> None:
+    """Registra la fábrica de ActivitySyncService para desacoplar shared/calendar."""
+    from app.shared.calendar.services.calendar_sync_service import (
+        ActivityReconcilerProtocol,
+        register_activity_reconciler_factory,
+    )
+
+    def _build_reconciler(
+        db: AsyncSession,
+        calendar_service: object,
+    ) -> ActivityReconcilerProtocol:
+        from app.modules.activities.services.activity_sync_service import (
+            ActivitySyncService,
+        )
+
+        return ActivitySyncService(db, calendar_service)  # type: ignore[arg-type]
+
+    register_activity_reconciler_factory(_build_reconciler)
