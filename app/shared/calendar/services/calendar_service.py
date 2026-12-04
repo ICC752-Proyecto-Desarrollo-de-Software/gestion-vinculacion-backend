@@ -4,15 +4,20 @@ y realizar operaciones CRUD sobre eventos de calendario para la sincronización
 automática de actividades programadas.
 """
 
+import json
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+import httplib2
+from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import service_account
-from googleapiclient.discovery import build
+from google_auth_httplib2 import AuthorizedHttp
+from googleapiclient.discovery import build, build_from_document
 from googleapiclient.errors import HttpError
 from loguru import logger
 
@@ -34,12 +39,59 @@ CALENDAR_SCOPES = [
 # Prefijo del bloque de participantes que se agrega a la descripción del evento
 ATTENDEES_NOTE_PREFIX = "Participantes convocados:"
 
-# Excepciones comunes de transporte y red
-NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
+# Excepciones comunes de transporte, red y autenticación de Google
+NETWORK_ERRORS = (
+    ConnectionError,
+    TimeoutError,
+    OSError,
+    httplib2.HttpLib2Error,
+    GoogleAuthError,
+)
 
 
-class CalendarEventNotFoundError(RuntimeError):
+class CalendarError(RuntimeError):
+    """Excepción base para errores de integración con Google Calendar."""
+
+
+class CalendarEventNotFoundError(CalendarError):
     """Excepción lanzada cuando un evento no existe en Google Calendar (HTTP 404)."""
+
+
+class CalendarTimeoutError(CalendarError):
+    """Excepción lanzada cuando la comunicación con Google Calendar excede el timeout."""
+
+
+class CalendarUnavailableError(CalendarError):
+    """Excepción lanzada cuando el servicio de Google Calendar no está disponible por red o upstream."""
+
+
+def _extract_http_status(exc: HttpError) -> int | None:
+    """Extrae el código de estado HTTP numérico desde un HttpError."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None and hasattr(exc, "resp"):
+        raw_status = getattr(exc.resp, "status", None)
+        if raw_status is not None:
+            try:
+                return int(raw_status)
+            except TypeError, ValueError:
+                return None
+    if status_code is not None:
+        try:
+            return int(status_code)
+        except TypeError, ValueError:
+            return None
+    return None
+
+
+def _raise_mapped_network_error(net_exc: Exception) -> None:
+    """Traduce una excepción de red o timeout a una excepción tipada de Calendar."""
+    if isinstance(net_exc, (TimeoutError,)):
+        raise CalendarTimeoutError(
+            f"Timeout al comunicarse con Google Calendar: {net_exc}"
+        ) from net_exc
+    raise CalendarUnavailableError(
+        f"Error de red o conexión al comunicarse con Google Calendar: {net_exc}"
+    ) from net_exc
 
 
 def _is_domain_delegation_error(exc: HttpError) -> bool:
@@ -143,12 +195,45 @@ def _build_patch_event_body(
     return patch_body
 
 
+def _execute_once(request_callable: Callable[[], Any]) -> Any:
+    """Ejecuta una petición no idempotente sin reintentos ante fallos de red o timeout.
+
+    Args:
+        request_callable (Callable[[], Any]): Invocación única de la API de Google.
+
+    Returns:
+        Any: Respuesta cruda de la API de Google Calendar.
+
+    Raises:
+        CalendarTimeoutError: Si la petición excede el tiempo de espera.
+        CalendarUnavailableError: Si ocurre un fallo de transporte o autenticación.
+    """
+    try:
+        return request_callable()
+    except NETWORK_ERRORS as net_exc:
+        logger.error(f"Error de conexión en operación no idempotente: {net_exc}")
+        _raise_mapped_network_error(net_exc)
+
+
 def _execute_with_retry(
     request_callable: Callable[[], Any],
     max_retries: int = 2,
     delay_seconds: float = 0.5,
 ) -> Any:
-    """Ejecuta una petición a la API de Google con reintentos para fallos transitorios de red."""
+    """Ejecuta una petición idempotente a la API de Google con reintentos ante fallos transitorios.
+
+    Args:
+        request_callable (Callable[[], Any]): Fábrica o callable idempotente que construye y ejecuta la petición.
+        max_retries (int): Número máximo de reintentos adicionales.
+        delay_seconds (float): Base de espera entre reintentos.
+
+    Returns:
+        Any: Respuesta cruda de la API de Google Calendar.
+
+    Raises:
+        CalendarTimeoutError: Si se agotan los reintentos por timeout.
+        CalendarUnavailableError: Si se agotan los reintentos por error de red o transporte.
+    """
     for attempt in range(max_retries + 1):
         try:
             return request_callable()
@@ -162,16 +247,19 @@ def _execute_with_retry(
                 logger.error(
                     f"Error definitivo de conexión tras {max_retries} reintentos: {net_exc}"
                 )
-                raise RuntimeError(
-                    f"Error de red o conexión al comunicarse con Google Calendar: {net_exc}"
-                ) from net_exc
+                _raise_mapped_network_error(net_exc)
 
 
 class CalendarService:
-    """Clase de servicio para gestionar operaciones sobre Google Calendar API."""
+    """Clase de servicio thread-safe para gestionar operaciones sobre Google Calendar API."""
 
     def __init__(self) -> None:
         self._service: Any = None
+        self._thread_local = threading.local()
+        self._refresh_lock = threading.Lock()
+        self._discovery_lock = threading.Lock()
+        self._discovery_doc: str | None = None
+        self._credentials: Any = None
 
     def _resolve_credentials_path(self) -> str | None:
         """Determina la ruta del archivo de credenciales de Google Service Account.
@@ -194,17 +282,65 @@ class CalendarService:
 
         return None
 
+    def _get_or_create_credentials(self, cred_path: str) -> Any:
+        """Carga las credenciales de Service Account y protege su método refresh con Lock."""
+        with self._refresh_lock:
+            if self._credentials is not None:
+                return self._credentials
+
+            credentials = service_account.Credentials.from_service_account_file(
+                cred_path,
+                scopes=CALENDAR_SCOPES,
+            )
+            original_refresh = credentials.refresh
+            refresh_lock = self._refresh_lock
+
+            def _locked_refresh(request: Any) -> Any:
+                with refresh_lock:
+                    return original_refresh(request)
+
+            credentials.refresh = _locked_refresh  # type: ignore[method-assign]
+            self._credentials = credentials
+            return self._credentials
+
+    def _build_thread_client(self, cred_path: str) -> Any:
+        """Construye un Resource aislado para el hilo actual con timeout explícito."""
+        credentials = self._get_or_create_credentials(cred_path)
+        http = AuthorizedHttp(
+            credentials,
+            http=httplib2.Http(timeout=settings.GOOGLE_CALENDAR_TIMEOUT),
+        )
+        with self._discovery_lock:
+            if self._discovery_doc is not None:
+                return build_from_document(self._discovery_doc, http=http)
+
+            resource = build(
+                "calendar",
+                "v3",
+                http=http,
+                cache_discovery=False,
+            )
+            root_desc = getattr(resource, "_rootDesc", None)
+            if isinstance(root_desc, dict):
+                self._discovery_doc = json.dumps(root_desc)
+            return resource
+
     def get_client(self) -> Any:
-        """Inicializa o retorna el cliente de Google Calendar como singleton.
+        """Inicializa o retorna el cliente de Google Calendar aislado para el hilo actual.
 
         Returns:
-            Any: Instancia del recurso de la API de Google Calendar v3.
+            Any: Instancia del recurso de la API de Google Calendar v3 para el hilo actual.
 
         Raises:
+            CalendarUnavailableError: Si fallan las credenciales o la conexión inicial.
             RuntimeError: Si no se configuran credenciales válidas o el archivo no existe.
         """
         if self._service is not None:
             return self._service
+
+        thread_service = getattr(self._thread_local, "service", None)
+        if thread_service is not None:
+            return thread_service
 
         cred_path = self._resolve_credentials_path()
         if not cred_path:
@@ -216,21 +352,17 @@ class CalendarService:
             )
 
         try:
-            credentials = service_account.Credentials.from_service_account_file(
-                cred_path,
-                scopes=CALENDAR_SCOPES,
+            resource = self._build_thread_client(cred_path)
+            self._thread_local.service = resource
+            logger.info(
+                "Cliente de Google Calendar API inicializado para el hilo actual."
             )
-            self._service = build(
-                "calendar",
-                "v3",
-                credentials=credentials,
-                cache_discovery=False,
-            )
-            logger.info("Cliente de Google Calendar API inicializado exitosamente.")
-            return self._service
+            return resource
         except Exception as exc:
             logger.error(f"Error al inicializar el cliente de Google Calendar: {exc}")
-            raise RuntimeError("Fallo al conectar con Google Calendar API.") from exc
+            raise CalendarUnavailableError(
+                "Fallo al conectar con Google Calendar API."
+            ) from exc
 
     def _get_calendar_id(self, calendar_id: str | None = None) -> str:
         """Determina el identificador de calendario a utilizar."""
@@ -380,6 +512,57 @@ class CalendarService:
                 f"Error al obtener evento de calendario: {exc.reason}"
             ) from exc
 
+    def _insert_event_with_fallback(
+        self,
+        client: Any,
+        target_calendar: str,
+        body: dict[str, Any],
+        attendees: list[str],
+    ) -> dict[str, Any]:
+        """Inserta un evento sin reintentos de timeout y aplica fallback si falta delegación."""
+        try:
+            return _execute_once(
+                lambda: (
+                    client.events()
+                    .insert(
+                        calendarId=target_calendar,
+                        body=body,
+                        sendUpdates="all" if attendees else "none",
+                    )
+                    .execute()
+                )
+            )
+        except HttpError as exc:
+            if not _is_domain_delegation_error(exc):
+                logger.error(f"Error al crear evento en Google Calendar: {exc}")
+                raise CalendarUnavailableError(
+                    f"Error al crear evento en Google Calendar: {exc.reason}"
+                ) from exc
+
+            logger.warning(
+                "Service Account sin Domain-Wide Delegation: registrando participantes en la descripción."
+            )
+            _apply_attendees_fallback(body, attendees)
+            try:
+                return _execute_once(
+                    lambda: (
+                        client.events()
+                        .insert(
+                            calendarId=target_calendar,
+                            body=body,
+                            sendUpdates="none",
+                        )
+                        .execute()
+                    )
+                )
+            except HttpError as retry_exc:
+                logger.error(
+                    f"Error al crear evento en Google Calendar tras fallback: {retry_exc}"
+                )
+                raise CalendarUnavailableError(
+                    f"Error al crear evento en Google Calendar: {retry_exc.reason}"
+                ) from retry_exc
+
     def create_event(
         self,
         event_data: CalendarEventCreate,
@@ -397,45 +580,96 @@ class CalendarService:
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
         body = _build_insert_event_body(event_data)
-
-        try:
-            req = client.events().insert(
-                calendarId=target_calendar,
-                body=body,
-                sendUpdates="all" if event_data.attendees else "none",
-            )
-            created_event = _execute_with_retry(req.execute)
-        except HttpError as exc:
-            if _is_domain_delegation_error(exc):
-                logger.warning(
-                    "Service Account sin Domain-Wide Delegation: registrando participantes en la descripción."
-                )
-                _apply_attendees_fallback(body, event_data.attendees)
-
-                try:
-                    retry_req = client.events().insert(
-                        calendarId=target_calendar,
-                        body=body,
-                        sendUpdates="none",
-                    )
-                    created_event = _execute_with_retry(retry_req.execute)
-                except HttpError as retry_exc:
-                    logger.error(
-                        f"Error al crear evento en Google Calendar tras fallback: {retry_exc}"
-                    )
-                    raise RuntimeError(
-                        f"Error al crear evento en Google Calendar: {retry_exc.reason}"
-                    ) from retry_exc
-            else:
-                logger.error(f"Error al crear evento en Google Calendar: {exc}")
-                raise RuntimeError(
-                    f"Error al crear evento en Google Calendar: {exc.reason}"
-                ) from exc
-
+        created_event = self._insert_event_with_fallback(
+            client, target_calendar, body, event_data.attendees
+        )
         logger.info(
             f"Evento creado exitosamente en Google Calendar con ID: {created_event.get('id')}"
         )
         return self._format_event_response(created_event)
+
+    def _fetch_existing_event(
+        self, client: Any, target_calendar: str, event_id: str
+    ) -> dict[str, Any]:
+        """Obtiene el evento actual en Google Calendar distinguiendo 404 de fallos upstream."""
+        try:
+            return _execute_with_retry(
+                lambda: (
+                    client.events()
+                    .get(calendarId=target_calendar, eventId=event_id)
+                    .execute()
+                )
+            )
+        except HttpError as exc:
+            if _extract_http_status(exc) == 404:
+                logger.warning(
+                    f"Evento {event_id} no encontrado en Google Calendar (404)."
+                )
+                raise CalendarEventNotFoundError(
+                    f"Evento {event_id} no encontrado en Google Calendar: {exc.reason}"
+                ) from exc
+            logger.error(
+                f"Error al consultar el evento {event_id} para actualizar: {exc}"
+            )
+            raise CalendarUnavailableError(
+                f"Error al consultar evento en Google Calendar: {exc.reason}"
+            ) from exc
+
+    def _patch_event_with_fallback(
+        self,
+        client: Any,
+        target_calendar: str,
+        event_id: str,
+        patch_body: dict[str, Any],
+        attendees: list[str] | None,
+    ) -> dict[str, Any]:
+        """Aplica patch al evento sin reintentos de timeout y con fallback de delegación."""
+        try:
+            return _execute_once(
+                lambda: (
+                    client.events()
+                    .patch(
+                        calendarId=target_calendar,
+                        eventId=event_id,
+                        body=patch_body,
+                        sendUpdates="all" if attendees else "none",
+                    )
+                    .execute()
+                )
+            )
+        except HttpError as exc:
+            if not _is_domain_delegation_error(exc):
+                logger.error(
+                    f"Error al actualizar evento {event_id} en Google Calendar: {exc}"
+                )
+                raise CalendarUnavailableError(
+                    f"Error al actualizar evento en Google Calendar: {exc.reason}"
+                ) from exc
+
+            logger.warning(
+                "Service Account sin Domain-Wide Delegation: actualizando participantes en descripción."
+            )
+            _apply_attendees_fallback(patch_body, attendees or [])
+            try:
+                return _execute_once(
+                    lambda: (
+                        client.events()
+                        .patch(
+                            calendarId=target_calendar,
+                            eventId=event_id,
+                            body=patch_body,
+                            sendUpdates="none",
+                        )
+                        .execute()
+                    )
+                )
+            except HttpError as retry_exc:
+                logger.error(
+                    f"Error al actualizar evento {event_id} tras fallback: {retry_exc}"
+                )
+                raise CalendarUnavailableError(
+                    f"Error al actualizar evento en Google Calendar: {retry_exc.reason}"
+                ) from retry_exc
 
     def update_event(
         self,
@@ -455,59 +689,11 @@ class CalendarService:
         """
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
-
-        try:
-            existing = (
-                client.events()
-                .get(calendarId=target_calendar, eventId=event_id)
-                .execute()
-            )
-        except HttpError as exc:
-            logger.error(f"No se encontró el evento {event_id} para actualizar: {exc}")
-            raise RuntimeError(
-                f"Evento no encontrado en Google Calendar: {exc.reason}"
-            ) from exc
-
+        existing = self._fetch_existing_event(client, target_calendar, event_id)
         patch_body = _build_patch_event_body(event_data, existing)
-
-        try:
-            req = client.events().patch(
-                calendarId=target_calendar,
-                eventId=event_id,
-                body=patch_body,
-                sendUpdates="all" if event_data.attendees else "none",
-            )
-            updated_event = _execute_with_retry(req.execute)
-        except HttpError as exc:
-            if _is_domain_delegation_error(exc):
-                logger.warning(
-                    "Service Account sin Domain-Wide Delegation: actualizando participantes en descripción."
-                )
-                _apply_attendees_fallback(patch_body, event_data.attendees or [])
-
-                try:
-                    retry_req = client.events().patch(
-                        calendarId=target_calendar,
-                        eventId=event_id,
-                        body=patch_body,
-                        sendUpdates="none",
-                    )
-                    updated_event = _execute_with_retry(retry_req.execute)
-                except HttpError as retry_exc:
-                    logger.error(
-                        f"Error al actualizar evento {event_id} tras fallback: {retry_exc}"
-                    )
-                    raise RuntimeError(
-                        f"Error al actualizar evento en Google Calendar: {retry_exc.reason}"
-                    ) from retry_exc
-            else:
-                logger.error(
-                    f"Error al actualizar evento {event_id} en Google Calendar: {exc}"
-                )
-                raise RuntimeError(
-                    f"Error al actualizar evento en Google Calendar: {exc.reason}"
-                ) from exc
-
+        updated_event = self._patch_event_with_fallback(
+            client, target_calendar, event_id, patch_body, event_data.attendees
+        )
         logger.info(f"Evento {event_id} actualizado exitosamente en Google Calendar.")
         return self._format_event_response(updated_event)
 
@@ -583,7 +769,13 @@ class CalendarService:
         }
 
         try:
-            res = client.events().watch(calendarId=target_calendar, body=body).execute()
+            res = _execute_once(
+                lambda: (
+                    client.events()
+                    .watch(calendarId=target_calendar, body=body)
+                    .execute()
+                )
+            )
             logger.info(
                 f"Canal de watch {cid} registrado exitosamente para calendario {target_calendar}."
             )
@@ -596,7 +788,7 @@ class CalendarService:
             )
         except HttpError as exc:
             logger.error(f"Error al registrar watch en Google Calendar: {exc}")
-            raise RuntimeError(
+            raise CalendarUnavailableError(
                 f"Error al suscribir notificaciones en Google Calendar: {exc.reason}"
             ) from exc
 
@@ -611,7 +803,8 @@ class CalendarService:
             bool: True si la cancelación fue exitosa.
 
         Raises:
-            RuntimeError: Si la API de Google Calendar falla al detener el canal.
+            CalendarTimeoutError: Si la petición excede el timeout.
+            CalendarUnavailableError: Si la API de Google Calendar falla al detener el canal.
         """
         client = self.get_client()
         body = {
@@ -619,25 +812,32 @@ class CalendarService:
             "resourceId": resource_id,
         }
         try:
-            client.channels().stop(body=body).execute()
+            _execute_with_retry(lambda: client.channels().stop(body=body).execute())
             logger.info(f"Canal {channel_id} detenido exitosamente en Google Calendar.")
             return True
         except HttpError as exc:
             logger.error(f"Error al detener canal {channel_id}: {exc}")
-            raise RuntimeError(
+            raise CalendarUnavailableError(
                 f"Error al detener notificaciones en Google Calendar: {exc.reason}"
             ) from exc
+
+    def _fetch_incremental_page(
+        self, client: Any, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Ejecuta una página de consulta incremental con reintentos seguros."""
+        return _execute_with_retry(lambda: client.events().list(**params).execute())
 
     def list_events_incremental(
         self,
         sync_token: str | None = None,
         calendar_id: str | None = None,
         show_deleted: bool = True,
+        max_pages: int = 50,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Consulta eventos modificados incrementalmente usando syncToken de Google Calendar.
 
-        Itera exhaustivamente sobre todas las páginas (nextPageToken) acumulando eventos
-        y retorna la lista completa junto con el nextSyncToken final.
+        Itera sobre las páginas (nextPageToken) hasta `max_pages` acumulando eventos
+        y retorna la lista junto con el nextSyncToken final.
         En caso de que el syncToken haya expirado o sea inválido (HTTP 410 Gone),
         inicia una sincronización completa limpia automáticamente.
 
@@ -645,12 +845,14 @@ class CalendarService:
             sync_token: Token de sincronización previo (si es None, lista los eventos actuales).
             calendar_id: ID del calendario objetivo.
             show_deleted: Indica si se deben incluir eventos cancelados o eliminados.
+            max_pages: Límite máximo de páginas a consultar para prevenir OOM.
 
         Returns:
             tuple[list[dict[str, Any]], str | None]: Lista de diccionarios de eventos y el nextSyncToken.
 
         Raises:
-            RuntimeError: Si la consulta a Google Calendar falla.
+            CalendarTimeoutError: Si la consulta excede el timeout.
+            CalendarUnavailableError: Si la consulta a Google Calendar falla.
         """
         client = self.get_client()
         target_calendar = self._get_calendar_id(calendar_id)
@@ -666,20 +868,16 @@ class CalendarService:
         page_token: str | None = None
         next_sync_token: str | None = None
 
-        while True:
+        for _ in range(max_pages):
             if page_token:
                 params["pageToken"] = page_token
             else:
                 params.pop("pageToken", None)
 
             try:
-                events_result = client.events().list(**params).execute()
+                events_result = self._fetch_incremental_page(client, params)
             except HttpError as exc:
-                is_410 = (
-                    getattr(getattr(exc, "resp", None), "status", None) in (410, "410")
-                    or getattr(exc, "status_code", None) == 410
-                )
-                if sync_token and is_410:
+                if sync_token and _extract_http_status(exc) == 410:
                     logger.warning(
                         "Sync token invalidado o expirado (HTTP 410 Gone). Reiniciando sincronización completa..."
                     )
@@ -687,9 +885,10 @@ class CalendarService:
                         sync_token=None,
                         calendar_id=calendar_id,
                         show_deleted=show_deleted,
+                        max_pages=max_pages,
                     )
                 logger.error(f"Error al listar eventos incrementalmente: {exc}")
-                raise RuntimeError(
+                raise CalendarUnavailableError(
                     f"Error al consultar cambios en Google Calendar: {exc.reason}"
                 ) from exc
 
@@ -701,6 +900,10 @@ class CalendarService:
             if not page_token:
                 next_sync_token = events_result.get("nextSyncToken")
                 break
+        else:
+            logger.warning(
+                f"Sincronización incremental alcanzó el límite de {max_pages} páginas; se detiene la paginación."
+            )
 
         return all_items, next_sync_token
 

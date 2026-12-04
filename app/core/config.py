@@ -25,7 +25,8 @@ class Settings(BaseSettings):
     # Google Calendar API
     GOOGLE_CALENDAR_ID: str = "primary"
     GOOGLE_CALENDAR_CREDENTIALS_PATH: str | None = None
-    GOOGLE_CALENDAR_WEBHOOK_SECRET: str = "default_webhook_secret_change_in_production"
+    GOOGLE_CALENDAR_TIMEOUT: float = 20.0
+    GOOGLE_CALENDAR_WEBHOOK_SECRET: SecretStr | None = None
     GOOGLE_CALENDAR_WEBHOOK_URL: str | None = None
 
     # Correo (notificaciones)
@@ -52,6 +53,18 @@ class Settings(BaseSettings):
         if self.EMAIL_ENABLED and (not self.SMTP_USER or not self.SMTP_PASSWORD):
             raise ValueError(
                 "SMTP_USER y SMTP_PASSWORD son obligatorios cuando EMAIL_ENABLED es verdadero"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_calendar_webhook_secret(self) -> Self:
+        """Exige secreto de webhook no vacío cuando GOOGLE_CALENDAR_WEBHOOK_URL está activo."""
+        if self.GOOGLE_CALENDAR_WEBHOOK_URL and (
+            not self.GOOGLE_CALENDAR_WEBHOOK_SECRET
+            or not self.GOOGLE_CALENDAR_WEBHOOK_SECRET.get_secret_value().strip()
+        ):
+            raise ValueError(
+                "GOOGLE_CALENDAR_WEBHOOK_SECRET es obligatorio cuando GOOGLE_CALENDAR_WEBHOOK_URL está configurado"
             )
         return self
 

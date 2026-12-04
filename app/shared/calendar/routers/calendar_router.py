@@ -4,6 +4,9 @@ Gestiona el monitoreo de salud del servicio de Google Calendar y actúa como rec
 de notificaciones push (webhooks) y administración de canales de sincronización.
 """
 
+import asyncio
+import hmac
+
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -13,19 +16,24 @@ from fastapi import (
     status,
 )
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth.guards.auth_guard import coordinator_guard
 from app.auth.schemas.auth_schema import FirebaseUserSchema
 from app.core.config import settings
-from app.core.database.session import get_db
+from app.core.database.session import SessionLocal
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarStopWatchRequest,
     CalendarWatchResponse,
 )
 from app.shared.calendar.services.calendar_service import (
+    CalendarError,
     CalendarService,
+    CalendarTimeoutError,
+    CalendarUnavailableError,
     get_calendar_service,
 )
+from app.shared.calendar.services.calendar_state_store import calendar_state_store
 from app.shared.calendar.services.calendar_sync_service import CalendarSyncService
 
 router = APIRouter(
@@ -34,19 +42,35 @@ router = APIRouter(
 )
 
 
+def _get_configured_webhook_secret() -> str:
+    """Obtiene el secreto de webhook configurado o cadena vacía si no existe."""
+    secret = settings.GOOGLE_CALENDAR_WEBHOOK_SECRET
+    if secret is None:
+        return ""
+    return secret.get_secret_value().strip()
+
+
 async def _run_background_sync(calendar_service: CalendarService) -> None:
-    """Ejecuta la reconciliación de eventos en background abriendo una sesión limpia de BD.
+    """Ejecuta la reconciliación incremental en background abriendo una sesión limpia de BD.
 
     Args:
         calendar_service (CalendarService): Instancia del cliente de Google Calendar.
     """
-    async for db in get_db():
+    async with SessionLocal() as db:
         sync_svc = CalendarSyncService(db, calendar_service)
+        sync_token = calendar_state_store.get_sync_token()
         try:
-            await sync_svc.process_notification()
-        except (RuntimeError, ValueError, OSError) as exc:
+            next_token = await sync_svc.process_notification(sync_token=sync_token)
+            if next_token is not None:
+                calendar_state_store.set_sync_token(next_token)
+        except (
+            SQLAlchemyError,
+            CalendarError,
+            RuntimeError,
+            ValueError,
+            OSError,
+        ) as exc:
             logger.error(f"Error en tarea en segundo plano de sincronización: {exc}")
-        break
 
 
 @router.get(
@@ -56,15 +80,15 @@ async def _run_background_sync(calendar_service: CalendarService) -> None:
 )
 async def calendar_status(
     service: CalendarService = Depends(get_calendar_service),
-) -> dict:
+) -> dict[str, str]:
     """Comprueba si las credenciales de servicio están disponibles y la API responde."""
     try:
-        service.get_client()
+        await asyncio.to_thread(service.get_client)
         return {
             "status": "ok",
             "message": "Módulo de Google Calendar configurado e inicializado correctamente.",
         }
-    except (RuntimeError, ValueError, FileNotFoundError, OSError) as exc:
+    except (CalendarError, RuntimeError, ValueError, FileNotFoundError, OSError) as exc:
         return {
             "status": "degraded",
             "message": f"Servicio de Google Calendar no disponible: {exc}",
@@ -89,17 +113,23 @@ async def receive_calendar_notifications(
 ) -> dict[str, str]:
     """Recibe pings de Google Calendar ante cambios de eventos.
 
-    Valida el token de seguridad del canal. Si el estado es 'sync', responde 200 inmediatamente.
-    Si el estado es 'exists' o 'not_exists', responde 200 y encola la reconciliación en background.
+    Valida el token de seguridad del canal en modo cerrado. Si el estado es 'sync',
+    responde 200 inmediatamente. Si es 'exists' o 'not_exists', encola la reconciliación.
     """
-    # 1. Validar token de seguridad si está configurado en las variables de entorno
-    if (
-        settings.GOOGLE_CALENDAR_WEBHOOK_SECRET
-        and x_goog_channel_token != settings.GOOGLE_CALENDAR_WEBHOOK_SECRET
-    ):
-        logger.warning(
-            f"Intento de notificación push con token inválido: '{x_goog_channel_token}'"
+    secret = _get_configured_webhook_secret()
+    if not secret:
+        logger.error(
+            "Notificación push rechazada: GOOGLE_CALENDAR_WEBHOOK_SECRET no configurado."
         )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Webhook de Google Calendar no configurado.",
+        )
+
+    if x_goog_channel_token is None or not hmac.compare_digest(
+        x_goog_channel_token, secret
+    ):
+        logger.warning("Intento de notificación push con token inválido.")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de verificación de canal inválido.",
@@ -109,11 +139,9 @@ async def receive_calendar_notifications(
         f"Notificación recibida de Google Calendar: Canal={x_goog_channel_id}, Estado={x_goog_resource_state}"
     )
 
-    # 2. Handshake de confirmación inicial de Google Calendar
     if x_goog_resource_state == "sync":
         return {"status": "ok", "message": "Canal verificado exitosamente."}
 
-    # 3. Encolar procesamiento en segundo plano para responder de inmediato a Google
     background_tasks.add_task(_run_background_sync, calendar_service)
     return {"status": "queued", "message": "Sincronización encolada en segundo plano."}
 
@@ -130,12 +158,30 @@ async def start_calendar_watch(
     calendar_service: CalendarService = Depends(get_calendar_service),
 ) -> CalendarWatchResponse:
     """Registra un canal de notificaciones push en Google Calendar apuntando a callback_url."""
-    try:
-        return calendar_service.watch_events(
-            callback_url=callback_url,
-            token=settings.GOOGLE_CALENDAR_WEBHOOK_SECRET,
+    secret = _get_configured_webhook_secret()
+    if not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GOOGLE_CALENDAR_WEBHOOK_SECRET no configurado.",
         )
-    except RuntimeError as exc:
+
+    try:
+        return await asyncio.to_thread(
+            calendar_service.watch_events,
+            callback_url=callback_url,
+            token=secret,
+        )
+    except CalendarTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+        ) from exc
+    except CalendarUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except (CalendarError, RuntimeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
@@ -154,7 +200,8 @@ async def stop_calendar_watch(
 ) -> dict[str, str]:
     """Detiene la recepción de notificaciones push para un canal específico."""
     try:
-        calendar_service.stop_watch(
+        await asyncio.to_thread(
+            calendar_service.stop_watch,
             channel_id=payload.channel_id,
             resource_id=payload.resource_id,
         )
@@ -162,7 +209,17 @@ async def stop_calendar_watch(
             "status": "success",
             "message": f"Canal {payload.channel_id} detenido exitosamente.",
         }
-    except RuntimeError as exc:
+    except CalendarTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+        ) from exc
+    except CalendarUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except (CalendarError, RuntimeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

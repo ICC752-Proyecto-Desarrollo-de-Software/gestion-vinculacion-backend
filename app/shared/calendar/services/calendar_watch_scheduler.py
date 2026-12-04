@@ -12,7 +12,7 @@ from loguru import logger
 
 from app.core.config import settings
 from app.shared.calendar.schemas.calendar_schema import CalendarWatchResponse
-from app.shared.calendar.services.calendar_service import CalendarService
+from app.shared.calendar.services.calendar_service import CalendarError, CalendarService
 
 # Intervalo por defecto de renovación si no se recibe fecha de expiración de Google (5 días)
 DEFAULT_RENEWAL_INTERVAL_SECONDS = 5 * 24 * 60 * 60
@@ -43,7 +43,6 @@ def _calculate_sleep_duration(expiration_timestamp_ms: str | None) -> float:
         now_seconds = time.time()
         time_to_expire = expiration_seconds - now_seconds
 
-        # Anticipar renovación 24 horas antes del vencimiento
         sleep_duration = time_to_expire - EXPIRATION_SAFETY_MARGIN_SECONDS
         return max(sleep_duration, MINIMUM_WAIT_SECONDS)
     except (ValueError, TypeError) as exc:
@@ -62,8 +61,15 @@ class CalendarWatchScheduler:
         self._loop_task: asyncio.Task[Any] | None = None
         self._calendar_service: CalendarService | None = None
 
-    def _register_channel(self, webhook_url: str) -> CalendarWatchResponse:
-        """Registra un canal de notificaciones push en Google Calendar y almacena sus identificadores.
+    def _get_webhook_secret(self) -> str:
+        """Extrae el secreto de webhook configurado para registrar el canal."""
+        secret = settings.GOOGLE_CALENDAR_WEBHOOK_SECRET
+        if secret is None or not secret.get_secret_value().strip():
+            raise RuntimeError("GOOGLE_CALENDAR_WEBHOOK_SECRET no configurado.")
+        return secret.get_secret_value().strip()
+
+    async def _register_channel(self, webhook_url: str) -> CalendarWatchResponse:
+        """Registra un canal de notificaciones push en Google Calendar sin bloquear el event loop.
 
         Args:
             webhook_url (str): URL HTTPS pública a la cual Google enviará las notificaciones.
@@ -72,17 +78,19 @@ class CalendarWatchScheduler:
             CalendarWatchResponse: Respuesta estructurada con ID de canal, resourceId y fecha de expiración.
 
         Raises:
-            RuntimeError: Si el servicio de Google Calendar no está disponible o falla la suscripción.
+            RuntimeError: Si el servicio o el secreto no están disponibles o falla la suscripción.
         """
         if not self._calendar_service:
             raise RuntimeError("CalendarService no inicializado en el scheduler.")
 
+        token = self._get_webhook_secret()
         logger.info(
             f"Registrando canal de notificaciones push en Google Calendar: {webhook_url}"
         )
-        res = self._calendar_service.watch_events(
+        res = await asyncio.to_thread(
+            self._calendar_service.watch_events,
             callback_url=webhook_url,
-            token=settings.GOOGLE_CALENDAR_WEBHOOK_SECRET,
+            token=token,
         )
         self._current_channel_id = res.channel_id
         self._current_resource_id = res.resource_id
@@ -91,31 +99,34 @@ class CalendarWatchScheduler:
         )
         return res
 
-    def _stop_active_channel(self) -> None:
-        """Detiene de forma segura el canal activo en Google Calendar y libera las referencias en memoria."""
-        if (
-            self._calendar_service
-            and self._current_channel_id
-            and self._current_resource_id
-        ):
-            try:
-                logger.info(
-                    f"Deteniendo canal de Google Calendar {self._current_channel_id}..."
-                )
-                self._calendar_service.stop_watch(
-                    self._current_channel_id,
-                    self._current_resource_id,
-                )
-            except (RuntimeError, ValueError, OSError) as exc:
-                logger.warning(
-                    f"No se pudo detener canal {self._current_channel_id}: {exc}"
-                )
+    async def _stop_channel(self, channel_id: str, resource_id: str) -> None:
+        """Detiene un canal específico en Google Calendar de forma segura y no bloqueante."""
+        if not self._calendar_service:
+            return
+        try:
+            logger.info(f"Deteniendo canal de Google Calendar {channel_id}...")
+            await asyncio.to_thread(
+                self._calendar_service.stop_watch,
+                channel_id,
+                resource_id,
+            )
+        except (CalendarError, RuntimeError, ValueError, OSError) as exc:
+            logger.warning(f"No se pudo detener canal {channel_id}: {exc}")
 
+    async def _stop_active_channel(self) -> None:
+        """Detiene el canal activo en Google Calendar y libera las referencias en memoria."""
+        channel_id = self._current_channel_id
+        resource_id = self._current_resource_id
         self._current_channel_id = None
         self._current_resource_id = None
 
+        if channel_id and resource_id:
+            await self._stop_channel(channel_id, resource_id)
+
     async def _renew_loop(self, initial_expiration_ms: str | None) -> None:
         """Bucle en segundo plano que renueva la suscripción antes de su vencimiento.
+
+        Registra el nuevo canal antes de detener el anterior para evitar ventanas sin cobertura.
 
         Args:
             initial_expiration_ms (str | None): Timestamp de expiración inicial reportado por Google.
@@ -136,27 +147,36 @@ class CalendarWatchScheduler:
                 logger.info(
                     "Iniciando renovación periódica del canal de Google Calendar..."
                 )
-                # Cancelar canal anterior de forma limpia
-                self._stop_active_channel()
+                old_channel_id = self._current_channel_id
+                old_resource_id = self._current_resource_id
 
-                # Registrar nuevo canal activo y actualizar expiración
-                res = self._register_channel(settings.GOOGLE_CALENDAR_WEBHOOK_URL)
+                res = await self._register_channel(settings.GOOGLE_CALENDAR_WEBHOOK_URL)
                 current_expiration = res.expiration
+
+                if (
+                    old_channel_id
+                    and old_resource_id
+                    and old_channel_id != res.channel_id
+                ):
+                    await self._stop_channel(old_channel_id, old_resource_id)
+
                 logger.info(
                     f"Canal de Google Calendar renovado exitosamente. Nueva expiración: {res.expiration}"
                 )
             except asyncio.CancelledError:
                 logger.info("Bucle de renovación de Google Calendar cancelado.")
                 break
-            except (RuntimeError, ValueError, OSError) as exc:
+            except (CalendarError, RuntimeError, ValueError, OSError) as exc:
                 logger.error(
                     f"Fallo al renovar canal de Google Calendar en bucle periódico: {exc}"
                 )
-                # Reintentar en 1 hora en caso de fallo transitorio
-                await asyncio.sleep(3600)
+                await asyncio.sleep(MINIMUM_WAIT_SECONDS)
 
     async def start(self, calendar_service: CalendarService) -> None:
         """Inicia la suscripción automática si la variable de entorno está configurada.
+
+        Mantiene activo el bucle de renovación aunque el registro inicial falle, permitiendo
+        recuperación automática ante indisponibilidad transitoria.
 
         Args:
             calendar_service (CalendarService): Cliente adaptador de Google Calendar.
@@ -170,13 +190,16 @@ class CalendarWatchScheduler:
             )
             return
 
+        initial_expiration: str | None = None
         try:
-            res = self._register_channel(webhook_url)
-            self._loop_task = asyncio.create_task(self._renew_loop(res.expiration))
-        except (RuntimeError, ValueError, OSError) as exc:
+            res = await self._register_channel(webhook_url)
+            initial_expiration = res.expiration
+        except (CalendarError, RuntimeError, ValueError, OSError) as exc:
             logger.error(
                 f"No se pudo registrar la suscripción push inicial en Google Calendar: {exc}"
             )
+
+        self._loop_task = asyncio.create_task(self._renew_loop(initial_expiration))
 
     async def stop(self) -> None:
         """Cancela la tarea de renovación y desuscribe el canal activo en Google Calendar."""
@@ -187,7 +210,7 @@ class CalendarWatchScheduler:
             except asyncio.CancelledError:
                 pass
 
-        self._stop_active_channel()
+        await self._stop_active_channel()
 
 
 # Instancia singleton para el ciclo de vida de la aplicación
