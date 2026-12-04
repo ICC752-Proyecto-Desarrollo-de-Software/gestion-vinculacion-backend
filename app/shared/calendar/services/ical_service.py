@@ -100,29 +100,11 @@ class ICalendarService:
     ) -> bytes:
         """Construye un buffer `.ics` RFC 5545 con un componente VEVENT.
 
-        La salida es determinista únicamente si `activity_id` y `dtstamp` se entregan
-        explícitamente; si faltan, se generan `uuid4()` y `datetime.now(UTC)`.
-
-        Args:
-            activity_id: Identificador de la actividad para el UID.
-            title: Título de la actividad (SUMMARY).
-            start_datetime: Fecha y hora de inicio.
-            end_datetime: Fecha y hora de término.
-            description: Descripción detallada en texto plano.
-            location: Ubicación física o enlace virtual.
-            coordinator_name: Nombre del coordinador organizador.
-            coordinator_email: Correo electrónico del coordinador.
-            staff_name: Nombre del participante/laborante.
-            staff_email: Correo electrónico del participante.
-            dtstamp: Timestamp de generación del evento (por defecto ahora UTC).
-            method: Método iTIP del calendario (`PUBLISH` por defecto o `REQUEST`).
-            sequence: Número de secuencia del evento (`>= 0`).
-
-        Returns:
-            bytes: Contenido iCalendar codificado en UTF-8 con saltos CRLF.
+        Determinista cuando `activity_id` y `dtstamp` se entregan explícitamente;
+        si faltan, genera `uuid4()` y `datetime.now(UTC)`.
 
         Raises:
-            ValueError: Si `sequence < 0` o si `method == "REQUEST"` sin `coordinator_email`.
+            ValueError: Si `sequence < 0` o `method == "REQUEST"` sin `coordinator_email`.
         """
         lines = cls._build_calendar_lines(
             activity_id=activity_id,
@@ -141,6 +123,47 @@ class ICalendarService:
         )
         folded = [_fold_line(line) for line in lines]
         return ("\r\n".join(folded) + "\r\n").encode("utf-8")
+
+    @staticmethod
+    def _validate_itip_inputs(
+        sequence: int,
+        method: CalendarMethod,
+        coordinator_email: str | None,
+    ) -> str:
+        """Valida secuencia iTIP y correo del coordinador, retornando el correo saneado."""
+        if sequence < 0:
+            raise ValueError("El valor de sequence debe ser mayor o igual a 0.")
+        clean_coord_email = _strip_crlf(coordinator_email) if coordinator_email else ""
+        if method == "REQUEST" and not clean_coord_email:
+            raise ValueError(
+                "coordinator_email es obligatorio cuando method es 'REQUEST'."
+            )
+        return clean_coord_email
+
+    @classmethod
+    def _build_optional_event_lines(
+        cls,
+        *,
+        description: str,
+        location: str,
+        coordinator_name: str | None,
+        clean_coord_email: str,
+        staff_name: str | None,
+        staff_email: str | None,
+    ) -> list[str]:
+        """Genera las propiedades opcionales de VEVENT (descripción, lugar y participantes)."""
+        lines: list[str] = []
+        if description:
+            lines.append(f"DESCRIPTION:{_escape_text(description)}")
+        clean_location = _strip_crlf(location, " ") if location else ""
+        if clean_location:
+            lines.append(f"LOCATION:{_escape_text(clean_location)}")
+        if clean_coord_email:
+            lines.append(cls._format_organizer(coordinator_name, clean_coord_email))
+        clean_staff_email = _strip_crlf(staff_email) if staff_email else ""
+        if clean_staff_email:
+            lines.append(cls._format_attendee(staff_name, clean_staff_email))
+        return lines
 
     @classmethod
     def _build_calendar_lines(
@@ -161,14 +184,9 @@ class ICalendarService:
         sequence: int = 0,
     ) -> list[str]:
         """Valida entradas y ensambla las líneas sin plegar de VCALENDAR y VEVENT."""
-        if sequence < 0:
-            raise ValueError("El valor de sequence debe ser mayor o igual a 0.")
-        clean_coord_email = _strip_crlf(coordinator_email) if coordinator_email else ""
-        if method == "REQUEST" and not clean_coord_email:
-            raise ValueError(
-                "coordinator_email es obligatorio cuando method es 'REQUEST'."
-            )
-        clean_staff_email = _strip_crlf(staff_email) if staff_email else ""
+        clean_coord_email = cls._validate_itip_inputs(
+            sequence, method, coordinator_email
+        )
         uid_val = (_strip_crlf(activity_id) if activity_id else "") or str(uuid.uuid4())
         clean_title = _strip_crlf(title, " ")
         lines = [
@@ -186,14 +204,16 @@ class ICalendarService:
             f"SEQUENCE:{sequence}",
             f"SUMMARY:{_escape_text(clean_title)}",
         ]
-        if description:
-            lines.append(f"DESCRIPTION:{_escape_text(description)}")
-        if clean_location := (_strip_crlf(location, " ") if location else ""):
-            lines.append(f"LOCATION:{_escape_text(clean_location)}")
-        if clean_coord_email:
-            lines.append(cls._format_organizer(coordinator_name, clean_coord_email))
-        if clean_staff_email:
-            lines.append(cls._format_attendee(staff_name, clean_staff_email))
+        lines.extend(
+            cls._build_optional_event_lines(
+                description=description,
+                location=location,
+                coordinator_name=coordinator_name,
+                clean_coord_email=clean_coord_email,
+                staff_name=staff_name,
+                staff_email=staff_email,
+            )
+        )
         lines.extend(["END:VEVENT", "END:VCALENDAR"])
         return lines
 

@@ -116,21 +116,14 @@ async def test_scheduler_starts_renew_loop_even_if_initial_register_fails() -> N
         await scheduler.stop()
 
 
-@pytest.mark.anyio
-async def test_scheduler_renew_registers_new_channel_before_stopping_old() -> None:
-    """Verifica que la renovación registre el nuevo canal antes de detener el anterior."""
-    import asyncio
-
-    from pydantic import SecretStr
-
+def _build_recording_scheduler(call_order: list[str]) -> CalendarWatchScheduler:
+    """Construye un scheduler con mocks que registran el orden de registro y detención."""
     scheduler = CalendarWatchScheduler()
     scheduler._calendar_service = MagicMock()
     scheduler._current_channel_id = "old-ch"
     scheduler._current_resource_id = "old-res"
 
-    call_order: list[str] = []
-
-    def _watch_side_effect(**kwargs: object) -> CalendarWatchResponse:
+    def _watch_side_effect(**_kwargs: object) -> CalendarWatchResponse:
         call_order.append("register")
         return CalendarWatchResponse(
             channel_id="new-ch",
@@ -138,13 +131,24 @@ async def test_scheduler_renew_registers_new_channel_before_stopping_old() -> No
             expiration=None,
         )
 
-    def _stop_side_effect(channel_id: str, resource_id: str) -> bool:
+    def _stop_side_effect(channel_id: str, _resource_id: str) -> bool:
         call_order.append(f"stop:{channel_id}")
         return True
 
     scheduler._calendar_service.watch_events.side_effect = _watch_side_effect
     scheduler._calendar_service.stop_watch.side_effect = _stop_side_effect
+    return scheduler
 
+
+@pytest.mark.anyio
+async def test_scheduler_renew_registers_new_channel_before_stopping_old() -> None:
+    """Verifica que la renovación registre el nuevo canal antes de detener el anterior."""
+    import asyncio
+
+    from pydantic import SecretStr
+
+    call_order: list[str] = []
+    scheduler = _build_recording_scheduler(call_order)
     sleep_calls = 0
 
     async def _fake_sleep(_seconds: float) -> None:
