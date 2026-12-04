@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from googleapiclient.errors import HttpError
 
+from app.modules.activities.services.activity_sync_service import parse_event_datetime
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
     CalendarEventListResponse,
@@ -19,8 +20,9 @@ from app.shared.calendar.schemas.calendar_schema import (
 from app.shared.calendar.services.calendar_service import (
     CalendarEventNotFoundError,
     CalendarService,
+    CalendarTimeoutError,
+    CalendarUnavailableError,
 )
-from app.shared.calendar.services.calendar_sync_service import parse_event_datetime
 from app.shared.time_utils import SANTIAGO_TZ
 
 
@@ -409,3 +411,214 @@ def test_list_events_incremental_other_http_error_raises_runtime_error() -> None
         service.list_events_incremental(sync_token="any-token")
 
     assert mock_events.list.call_count == 1
+
+
+def test_get_client_isolates_resource_per_thread() -> None:
+    """Valida que get_client() cree un Resource aislado por hilo usando build_from_document."""
+    import concurrent.futures
+    import threading
+
+    service = CalendarService()
+    mock_creds = MagicMock()
+    created_resources: list[MagicMock] = []
+    barrier = threading.Barrier(2)
+
+    def _fake_build(*args: object, **kwargs: object) -> MagicMock:
+        res = MagicMock()
+        res._rootDesc = {"name": "calendar", "version": "v3"}
+        created_resources.append(res)
+        return res
+
+    def _fake_build_from_doc(doc: str, **kwargs: object) -> MagicMock:
+        res = MagicMock()
+        created_resources.append(res)
+        return res
+
+    def _call_in_distinct_thread() -> MagicMock:
+        barrier.wait(timeout=5)
+        return service.get_client()
+
+    with (
+        patch.object(
+            service, "_resolve_credentials_path", return_value="/fake/creds.json"
+        ),
+        patch(
+            "app.shared.calendar.services.calendar_service.service_account.Credentials.from_service_account_file",
+            return_value=mock_creds,
+        ),
+        patch(
+            "app.shared.calendar.services.calendar_service.build",
+            side_effect=_fake_build,
+        ),
+        patch(
+            "app.shared.calendar.services.calendar_service.build_from_document",
+            side_effect=_fake_build_from_doc,
+        ) as mock_from_doc,
+        concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        f1 = executor.submit(_call_in_distinct_thread)
+        f2 = executor.submit(_call_in_distinct_thread)
+        r1 = f1.result()
+        r2 = f2.result()
+
+    assert r1 is not r2
+    assert len(created_resources) == 2
+    assert mock_from_doc.call_count == 1
+
+
+def test_credentials_refresh_is_serialized_with_lock() -> None:
+    """Valida que el refresco de credenciales ejecute bajo _refresh_lock sin carreras."""
+    import concurrent.futures
+    import threading
+
+    service = CalendarService()
+    active_refreshes = 0
+    max_concurrent = 0
+    counter_lock = threading.Lock()
+
+    def _slow_refresh(request: object) -> None:
+        nonlocal active_refreshes, max_concurrent
+        with counter_lock:
+            active_refreshes += 1
+            max_concurrent = max(max_concurrent, active_refreshes)
+        import time
+
+        time.sleep(0.02)
+        with counter_lock:
+            active_refreshes -= 1
+
+    mock_creds = MagicMock()
+    mock_creds.refresh = _slow_refresh
+
+    with patch(
+        "app.shared.calendar.services.calendar_service.service_account.Credentials.from_service_account_file",
+        return_value=mock_creds,
+    ):
+        wrapped = service._get_or_create_credentials("/fake/creds.json")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            futures = [executor.submit(wrapped.refresh, None) for _ in range(3)]
+            for f in futures:
+                f.result()
+
+    assert max_concurrent == 1
+
+
+def test_create_event_does_not_retry_on_timeout(
+    sample_event_data: CalendarEventCreate,
+) -> None:
+    """Valida que create_event no reintente ante TimeoutError y lance CalendarTimeoutError."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_req = MagicMock()
+    mock_req.execute.side_effect = TimeoutError("read timed out")
+    mock_client.events.return_value.insert.return_value = mock_req
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(CalendarTimeoutError),
+    ):
+        service.create_event(sample_event_data)
+
+    assert mock_req.execute.call_count == 1
+
+
+def test_update_event_does_not_retry_patch_on_timeout() -> None:
+    """Valida que update_event no reintente patch ante TimeoutError y lance CalendarTimeoutError."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_get_req = MagicMock()
+    mock_get_req.execute.return_value = {
+        "id": "evt-1",
+        "start": {"timeZone": "America/Santiago"},
+    }
+    mock_patch_req = MagicMock()
+    mock_patch_req.execute.side_effect = TimeoutError("patch timed out")
+
+    mock_client.events.return_value.get.return_value = mock_get_req
+    mock_client.events.return_value.patch.return_value = mock_patch_req
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(CalendarTimeoutError),
+    ):
+        service.update_event("evt-1", CalendarEventUpdate(summary="Nuevo"))
+
+    assert mock_patch_req.execute.call_count == 1
+
+
+def test_update_event_distinguishes_404_vs_503() -> None:
+    """Valida que update_event distinga 404 (CalendarEventNotFoundError) de 503 (CalendarUnavailableError)."""
+    service = CalendarService()
+    mock_client = MagicMock()
+
+    err_404 = HttpError(MagicMock(status=404, reason="Not Found"), b"Not Found")
+    err_503 = HttpError(
+        MagicMock(status=503, reason="Service Unavailable"), b"Unavailable"
+    )
+
+    mock_client.events.return_value.get.return_value.execute.side_effect = err_404
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(CalendarEventNotFoundError),
+    ):
+        service.update_event("evt-404", CalendarEventUpdate(summary="X"))
+
+    mock_client.events.return_value.get.return_value.execute.side_effect = err_503
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(CalendarUnavailableError),
+    ):
+        service.update_event("evt-503", CalendarEventUpdate(summary="X"))
+
+
+def test_watch_events_does_not_retry_on_timeout() -> None:
+    """Valida que watch_events no reintente ante TimeoutError y lance CalendarTimeoutError."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_req = MagicMock()
+    mock_req.execute.side_effect = TimeoutError("watch timed out")
+    mock_client.events.return_value.watch.return_value = mock_req
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(CalendarTimeoutError),
+    ):
+        service.watch_events(callback_url="https://api.test.cl/hook", token="sec")
+
+    assert mock_req.execute.call_count == 1
+
+
+def test_list_events_incremental_respects_max_pages() -> None:
+    """Valida que list_events_incremental detenga la paginación al alcanzar max_pages."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    pages = [
+        {"items": [{"id": f"evt-{i}"}], "nextPageToken": f"page-{i + 1}"}
+        for i in range(5)
+    ]
+    mock_client.events.return_value.list.return_value.execute.side_effect = pages
+
+    with patch.object(service, "get_client", return_value=mock_client):
+        items, next_token = service.list_events_incremental(max_pages=3)
+
+    assert len(items) == 3
+    assert next_token is None
+    assert mock_client.events.return_value.list.call_count == 3
+
+
+def test_httplib2_error_maps_to_unavailable() -> None:
+    """Valida que httplib2.HttpLib2Error se traduzca a CalendarUnavailableError."""
+    import httplib2
+
+    service = CalendarService()
+    mock_client = MagicMock()
+    mock_client.events.return_value.list.return_value.execute.side_effect = (
+        httplib2.HttpLib2Error("socket closed")
+    )
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        patch("app.shared.calendar.services.calendar_service.time.sleep"),
+        pytest.raises(CalendarUnavailableError),
+    ):
+        service.list_events()
