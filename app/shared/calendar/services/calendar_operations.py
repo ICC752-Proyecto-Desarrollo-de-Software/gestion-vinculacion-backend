@@ -60,7 +60,9 @@ def list_calendar_events(
         return CalendarEventListResponse(items=parsed, total_count=len(parsed))
     except HttpError as exc:
         logger.error(f"Error de Google Calendar API al listar eventos: {exc}")
-        raise RuntimeError(f"Error al consultar Google Calendar: {exc.reason}") from exc
+        raise CalendarUnavailableError(
+            f"Error al consultar Google Calendar: {exc.reason}"
+        ) from exc
 
 
 def get_calendar_event(
@@ -83,7 +85,7 @@ def get_calendar_event(
                 f"Evento {event_id} no encontrado en Google Calendar."
             ) from exc
         logger.error(f"Error al obtener el evento {event_id}: {exc}")
-        raise RuntimeError(
+        raise CalendarUnavailableError(
             f"Error al obtener evento de calendario: {exc.reason}"
         ) from exc
 
@@ -130,7 +132,7 @@ def delete_calendar_event(client: Any, target_calendar: str, event_id: str) -> b
         return True
     except HttpError as exc:
         logger.error(f"Error al eliminar evento {event_id} en Google Calendar: {exc}")
-        raise RuntimeError(
+        raise CalendarUnavailableError(
             f"Error al eliminar evento de Google Calendar: {exc.reason}"
         ) from exc
 

@@ -123,7 +123,11 @@ class CalendarService:
             return resource
 
     def get_client(self) -> Any:
-        """Inicializa o retorna el cliente de Google Calendar aislado para el hilo actual."""
+        """Inicializa o retorna el cliente de Google Calendar aislado para el hilo actual.
+
+        Raises:
+            CalendarUnavailableError: Si no hay credenciales válidas o falla la inicialización del cliente.
+        """
         if self._service is not None:
             return self._service
 
@@ -136,7 +140,7 @@ class CalendarService:
             logger.error(
                 "No se encontraron credenciales válidas de Google Service Account para Google Calendar."
             )
-            raise RuntimeError(
+            raise CalendarUnavailableError(
                 "Credenciales de Google Calendar no configuradas o archivo inexistente."
             )
 

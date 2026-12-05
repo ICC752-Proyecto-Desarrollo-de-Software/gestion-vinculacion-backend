@@ -255,3 +255,65 @@ def test_google_auth_error_maps_to_unavailable() -> None:
         pytest.raises(CalendarUnavailableError),
     ):
         service.list_events()
+
+
+def test_list_events_http_500_maps_to_unavailable() -> None:
+    """Valida que list_events lance CalendarUnavailableError ante un HttpError 500."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    err_500 = HttpError(
+        MagicMock(status=500, reason="Internal Server Error"), b"Internal Error"
+    )
+    mock_client.events.return_value.list.return_value.execute.side_effect = err_500
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        patch("app.shared.calendar.services.calendar_transport.time.sleep"),
+        pytest.raises(CalendarUnavailableError),
+    ):
+        service.list_events()
+
+
+def test_get_event_http_500_maps_to_unavailable() -> None:
+    """Valida que get_event lance CalendarUnavailableError ante un HttpError 500."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    err_500 = HttpError(
+        MagicMock(status=500, reason="Internal Server Error"), b"Internal Error"
+    )
+    mock_client.events.return_value.get.return_value.execute.side_effect = err_500
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        patch("app.shared.calendar.services.calendar_transport.time.sleep"),
+        pytest.raises(CalendarUnavailableError),
+    ):
+        service.get_event("evt-500")
+
+
+def test_delete_event_http_500_maps_to_unavailable() -> None:
+    """Valida que delete_event lance CalendarUnavailableError ante un HttpError 500."""
+    service = CalendarService()
+    mock_client = MagicMock()
+    err_500 = HttpError(
+        MagicMock(status=500, reason="Internal Server Error"), b"Internal Error"
+    )
+    mock_client.events.return_value.delete.return_value.execute.side_effect = err_500
+
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        patch("app.shared.calendar.services.calendar_transport.time.sleep"),
+        pytest.raises(CalendarUnavailableError),
+    ):
+        service.delete_event("evt-500")
+
+
+def test_get_client_without_credentials_raises_unavailable() -> None:
+    """Valida que get_client() lance CalendarUnavailableError si faltan credenciales."""
+    service = CalendarService()
+
+    with (
+        patch.object(service, "_resolve_credentials_path", return_value=None),
+        pytest.raises(CalendarUnavailableError),
+    ):
+        service.get_client()
