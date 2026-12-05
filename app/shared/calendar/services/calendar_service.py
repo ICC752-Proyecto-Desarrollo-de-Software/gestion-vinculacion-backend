@@ -67,7 +67,6 @@ class CalendarService:
     """Clase de servicio thread-safe para gestionar operaciones sobre Google Calendar API."""
 
     def __init__(self) -> None:
-        self._service: Any = None
         self._thread_local = threading.local()
         self._refresh_lock = threading.Lock()
         self._discovery_lock = threading.Lock()
@@ -128,9 +127,6 @@ class CalendarService:
         Raises:
             CalendarUnavailableError: Si no hay credenciales válidas o falla la inicialización del cliente.
         """
-        if self._service is not None:
-            return self._service
-
         thread_service = getattr(self._thread_local, "service", None)
         if thread_service is not None:
             return thread_service
