@@ -133,6 +133,29 @@ class CalendarWatchScheduler:
         if channel_id and resource_id:
             await self._stop_channel(channel_id, resource_id)
 
+    async def _renew_channel_once(self, webhook_url: str) -> str | None:
+        """Renueva el canal push y detiene el canal anterior si fue reemplazado.
+
+        Args:
+            webhook_url (str): URL HTTPS pública para recibir las notificaciones.
+
+        Returns:
+            str | None: Timestamp de expiración en milisegundos del nuevo canal.
+        """
+        logger.info("Iniciando renovación periódica del canal de Google Calendar...")
+        old_channel_id = self._current_channel_id
+        old_resource_id = self._current_resource_id
+
+        res = await self._register_channel(webhook_url)
+
+        if old_channel_id and old_resource_id and old_channel_id != res.channel_id:
+            await self._stop_channel(old_channel_id, old_resource_id)
+
+        logger.info(
+            f"Canal de Google Calendar renovado exitosamente. Nueva expiración: {res.expiration}"
+        )
+        return res.expiration
+
     async def _renew_loop(
         self,
         initial_expiration_ms: str | None,
@@ -162,24 +185,8 @@ class CalendarWatchScheduler:
                 if not settings.GOOGLE_CALENDAR_WEBHOOK_URL:
                     break
 
-                logger.info(
-                    "Iniciando renovación periódica del canal de Google Calendar..."
-                )
-                old_channel_id = self._current_channel_id
-                old_resource_id = self._current_resource_id
-
-                res = await self._register_channel(settings.GOOGLE_CALENDAR_WEBHOOK_URL)
-                current_expiration = res.expiration
-
-                if (
-                    old_channel_id
-                    and old_resource_id
-                    and old_channel_id != res.channel_id
-                ):
-                    await self._stop_channel(old_channel_id, old_resource_id)
-
-                logger.info(
-                    f"Canal de Google Calendar renovado exitosamente. Nueva expiración: {res.expiration}"
+                current_expiration = await self._renew_channel_once(
+                    settings.GOOGLE_CALENDAR_WEBHOOK_URL
                 )
             except asyncio.CancelledError:
                 logger.info("Bucle de renovación de Google Calendar cancelado.")
