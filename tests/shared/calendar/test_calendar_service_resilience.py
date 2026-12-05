@@ -235,7 +235,7 @@ def test_httplib2_error_maps_to_unavailable() -> None:
 
     with (
         patch.object(service, "get_client", return_value=mock_client),
-        patch("app.shared.calendar.services.calendar_service.time.sleep"),
+        patch("app.shared.calendar.services.calendar_transport.time.sleep"),
         pytest.raises(CalendarUnavailableError),
     ):
         service.list_events()
