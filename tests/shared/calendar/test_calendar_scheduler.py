@@ -213,3 +213,43 @@ async def test_scheduler_retries_after_minimum_wait_on_initial_failure() -> None
         await scheduler.stop()
 
     assert sleep_calls == [MINIMUM_WAIT_SECONDS]
+
+
+@pytest.mark.anyio
+async def test_scheduler_consecutive_failures_sleep_minimum_once_per_retry() -> None:
+    """Verifica espera mínima única por intento ante fallo en start() y primer reintento."""
+    import asyncio
+
+    from pydantic import SecretStr
+
+    scheduler = CalendarWatchScheduler()
+    mock_service = MagicMock()
+    mock_service.watch_events.side_effect = RuntimeError("Google Calendar caído")
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 2:
+            raise asyncio.CancelledError
+
+    with (
+        patch(
+            "app.shared.calendar.services.calendar_watch_scheduler.settings.GOOGLE_CALENDAR_WEBHOOK_URL",
+            "https://api.test.cl/calendar/notifications",
+        ),
+        patch(
+            "app.shared.calendar.services.calendar_watch_scheduler.settings.GOOGLE_CALENDAR_WEBHOOK_SECRET",
+            SecretStr("secreto-scheduler"),
+        ),
+        patch(
+            "app.shared.calendar.services.calendar_watch_scheduler.asyncio.sleep",
+            side_effect=_fake_sleep,
+        ),
+    ):
+        await scheduler.start(mock_service)
+        assert scheduler._loop_task is not None
+        await scheduler._loop_task
+        await scheduler.stop()
+
+    assert sleep_calls == [MINIMUM_WAIT_SECONDS, MINIMUM_WAIT_SECONDS]
+    assert mock_service.watch_events.call_count == 2

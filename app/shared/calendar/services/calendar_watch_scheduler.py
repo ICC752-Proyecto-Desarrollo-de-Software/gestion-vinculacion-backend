@@ -195,7 +195,7 @@ class CalendarWatchScheduler:
                 logger.error(
                     f"Fallo al renovar canal de Google Calendar en bucle periódico: {exc}"
                 )
-                await asyncio.sleep(MINIMUM_WAIT_SECONDS)
+                retry_after_failure = True
 
     async def start(self, calendar_service: CalendarService) -> None:
         """Inicia la suscripción automática si la variable de entorno está configurada.
