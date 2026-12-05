@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from googleapiclient.errors import HttpError
 
+from app.modules.activities.services.activity_sync_service import parse_event_datetime
 from app.shared.calendar.schemas.calendar_schema import (
     CalendarEventCreate,
     CalendarEventListResponse,
@@ -20,7 +21,6 @@ from app.shared.calendar.services.calendar_service import (
     CalendarEventNotFoundError,
     CalendarService,
 )
-from app.shared.calendar.services.calendar_sync_service import parse_event_datetime
 from app.shared.time_utils import SANTIAGO_TZ
 
 
@@ -270,36 +270,18 @@ def test_format_event_response_tolerates_same_start_and_end() -> None:
 def test_parse_event_datetime_never_returns_naive() -> None:
     """Valida que _parse_event_datetime y parse_event_datetime siempre retornen datetimes timezone-aware."""
     service = CalendarService()
+    for payload in (
+        {"date": "2026-11-20"},
+        {"dateTime": "2026-11-20T15:00:00Z"},
+        {},
+    ):
+        dt_service = service._parse_event_datetime(payload)
+        dt_sync = parse_event_datetime(payload)
+        assert dt_service.tzinfo == SANTIAGO_TZ
+        assert dt_sync.tzinfo == SANTIAGO_TZ
 
-    # 1. Caso fecha sin hora (all-day event: 'date')
-    all_day = {"date": "2026-11-20"}
-    dt1 = service._parse_event_datetime(all_day)
-    assert dt1.tzinfo is not None
-    assert dt1.tzinfo == SANTIAGO_TZ
-    assert dt1.year == 2026 and dt1.month == 11 and dt1.day == 20
-
-    dt1_sync = parse_event_datetime(all_day)
-    assert dt1_sync.tzinfo is not None
-    assert dt1_sync.tzinfo == SANTIAGO_TZ
-
-    # 2. Caso dateTime con offset UTC
-    aware_utc = {"dateTime": "2026-11-20T15:00:00Z"}
-    dt2 = service._parse_event_datetime(aware_utc)
-    assert dt2.tzinfo is not None
-    assert dt2.tzinfo == SANTIAGO_TZ
-
-    dt2_sync = parse_event_datetime(aware_utc)
-    assert dt2_sync.tzinfo is not None
-    assert dt2_sync.tzinfo == SANTIAGO_TZ
-
-    # 3. Caso diccionario vacío (fallback datetime.now)
-    dt3 = service._parse_event_datetime({})
-    assert dt3.tzinfo is not None
-    assert dt3.tzinfo == SANTIAGO_TZ
-
-    dt3_sync = parse_event_datetime({})
-    assert dt3_sync.tzinfo is not None
-    assert dt3_sync.tzinfo == SANTIAGO_TZ
+    dt_all_day = service._parse_event_datetime({"date": "2026-11-20"})
+    assert (dt_all_day.year, dt_all_day.month, dt_all_day.day) == (2026, 11, 20)
 
 
 def test_list_events_incremental_multi_page_pagination() -> None:

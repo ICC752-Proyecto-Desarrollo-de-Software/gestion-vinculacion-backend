@@ -11,6 +11,7 @@ primero `auth` y luego los módulos en orden alfabético.
 
 from fastapi import APIRouter
 
+from app.api.dependencies import configure_calendar_reconciler
 from app.auth.routers.auth_router import router as auth_router
 from app.modules.activities import activities_router, report_router
 from app.modules.application_call import application_call_router, invitation_router
@@ -34,3 +35,5 @@ api_router.include_router(report_router)
 api_router.include_router(schedule_router)
 api_router.include_router(student_staff_router)
 api_router.include_router(calendar_router)
+
+configure_calendar_reconciler()

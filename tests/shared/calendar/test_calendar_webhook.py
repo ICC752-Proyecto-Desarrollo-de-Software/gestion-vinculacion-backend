@@ -19,16 +19,16 @@ from app.modules.activities.models.activity_model import (
     ActivityType,
 )
 from app.modules.activities.repositories.activity_repository import ActivityRepository
+from app.modules.activities.services.activity_sync_service import (
+    reconcile_event_by_id,
+    reconcile_single_event,
+)
 from app.shared.calendar.schemas.calendar_schema import CalendarEventResponse
 from app.shared.calendar.services.calendar_service import (
     CalendarEventNotFoundError,
     CalendarService,
 )
-from app.shared.calendar.services.calendar_sync_service import (
-    CalendarSyncService,
-    reconcile_event_by_id,
-    reconcile_single_event,
-)
+from app.shared.calendar.services.calendar_sync_service import CalendarSyncService
 from app.shared.time_utils import ensure_santiago
 
 
@@ -41,38 +41,55 @@ def client() -> Generator[TestClient]:
 
 def test_calendar_webhook_invalid_token(client: TestClient) -> None:
     """Valida que peticiones con token de verificación incorrecto sean rechazadas con 401."""
+    from pydantic import SecretStr
+
     headers = {
         "X-Goog-Channel-ID": "channel-123",
         "X-Goog-Channel-Token": "token-falso-invalido",
         "X-Goog-Resource-State": "exists",
     }
-    response = client.post("/api/calendar/notifications", headers=headers)
+    with patch.object(
+        settings, "GOOGLE_CALENDAR_WEBHOOK_SECRET", SecretStr("secreto-valido")
+    ):
+        response = client.post("/api/calendar/notifications", headers=headers)
     assert response.status_code == 401
     assert "Token de verificación" in response.json()["detail"]
 
 
 def test_calendar_webhook_sync_handshake(client: TestClient) -> None:
     """Valida que el handshake inicial de Google ('sync') responda 200 OK inmediatamente."""
+    from pydantic import SecretStr
+
     headers = {
         "X-Goog-Channel-ID": "channel-123",
-        "X-Goog-Channel-Token": settings.GOOGLE_CALENDAR_WEBHOOK_SECRET,
+        "X-Goog-Channel-Token": "secreto-valido",
         "X-Goog-Resource-State": "sync",
     }
-    response = client.post("/api/calendar/notifications", headers=headers)
+    with patch.object(
+        settings, "GOOGLE_CALENDAR_WEBHOOK_SECRET", SecretStr("secreto-valido")
+    ):
+        response = client.post("/api/calendar/notifications", headers=headers)
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
 
 
 def test_calendar_webhook_exists_enqueues_background(client: TestClient) -> None:
     """Valida que una notificación de cambio ('exists') encole la sincronización y responda 200."""
+    from pydantic import SecretStr
+
     headers = {
         "X-Goog-Channel-ID": "channel-123",
-        "X-Goog-Channel-Token": settings.GOOGLE_CALENDAR_WEBHOOK_SECRET,
+        "X-Goog-Channel-Token": "secreto-valido",
         "X-Goog-Resource-State": "exists",
     }
-    with patch(
-        "app.shared.calendar.routers.calendar_router._run_background_sync",
-        new_callable=AsyncMock,
+    with (
+        patch.object(
+            settings, "GOOGLE_CALENDAR_WEBHOOK_SECRET", SecretStr("secreto-valido")
+        ),
+        patch(
+            "app.shared.calendar.routers.calendar_router._run_background_sync",
+            new_callable=AsyncMock,
+        ),
     ):
         response = client.post("/api/calendar/notifications", headers=headers)
 
