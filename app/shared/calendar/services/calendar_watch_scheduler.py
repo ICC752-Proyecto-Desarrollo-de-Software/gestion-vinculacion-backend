@@ -52,6 +52,16 @@ def _calculate_sleep_duration(expiration_timestamp_ms: str | None) -> float:
         return DEFAULT_RENEWAL_INTERVAL_SECONDS
 
 
+def _resolve_loop_sleep_seconds(
+    current_expiration: str | None,
+    retry_after_failure: bool,
+) -> float:
+    """Determina los segundos de espera previos al siguiente intento de renovación."""
+    if retry_after_failure:
+        return MINIMUM_WAIT_SECONDS
+    return _calculate_sleep_duration(current_expiration)
+
+
 class CalendarWatchScheduler:
     """Clase para coordinar el ciclo de vida del canal de notificaciones push de Google Calendar."""
 
@@ -123,19 +133,27 @@ class CalendarWatchScheduler:
         if channel_id and resource_id:
             await self._stop_channel(channel_id, resource_id)
 
-    async def _renew_loop(self, initial_expiration_ms: str | None) -> None:
+    async def _renew_loop(
+        self,
+        initial_expiration_ms: str | None,
+        retry_after_failure: bool = False,
+    ) -> None:
         """Bucle en segundo plano que renueva la suscripción antes de su vencimiento.
 
         Registra el nuevo canal antes de detener el anterior para evitar ventanas sin cobertura.
 
         Args:
             initial_expiration_ms (str | None): Timestamp de expiración inicial reportado por Google.
+            retry_after_failure (bool): Si es True, usa MINIMUM_WAIT_SECONDS en la primera espera.
         """
         current_expiration = initial_expiration_ms
 
         while True:
             try:
-                sleep_seconds = _calculate_sleep_duration(current_expiration)
+                sleep_seconds = _resolve_loop_sleep_seconds(
+                    current_expiration, retry_after_failure
+                )
+                retry_after_failure = False
                 logger.debug(
                     f"Scheduler esperando {sleep_seconds:.1f} segundos hasta la próxima renovación del canal."
                 )
@@ -191,15 +209,19 @@ class CalendarWatchScheduler:
             return
 
         initial_expiration: str | None = None
+        initial_failed = False
         try:
             res = await self._register_channel(webhook_url)
             initial_expiration = res.expiration
         except (CalendarError, RuntimeError, ValueError, OSError) as exc:
+            initial_failed = True
             logger.error(
                 f"No se pudo registrar la suscripción push inicial en Google Calendar: {exc}"
             )
 
-        self._loop_task = asyncio.create_task(self._renew_loop(initial_expiration))
+        self._loop_task = asyncio.create_task(
+            self._renew_loop(initial_expiration, retry_after_failure=initial_failed)
+        )
 
     async def stop(self) -> None:
         """Cancela la tarea de renovación y desuscribe el canal activo en Google Calendar."""
