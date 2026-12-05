@@ -51,6 +51,10 @@ class CalendarUnavailableError(CalendarError):
     """Excepción lanzada cuando el servicio de Google Calendar no está disponible por red o upstream."""
 
 
+class CalendarPaginationLimitError(CalendarError):
+    """Excepción lanzada cuando la sincronización incremental excede el límite máximo de páginas."""
+
+
 def _extract_http_status(exc: HttpError) -> int | None:
     """Extrae el código de estado HTTP numérico desde un HttpError."""
     raw_status = getattr(exc, "status_code", None)

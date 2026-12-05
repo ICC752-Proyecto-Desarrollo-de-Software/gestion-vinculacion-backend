@@ -41,6 +41,7 @@ from app.shared.calendar.services.calendar_transport import (
     NETWORK_ERRORS,  # noqa: F401
     CalendarError,  # noqa: F401
     CalendarEventNotFoundError,  # noqa: F401
+    CalendarPaginationLimitError,  # noqa: F401
     CalendarTimeoutError,  # noqa: F401
     CalendarUnavailableError,
     _apply_attendees_fallback,  # noqa: F401

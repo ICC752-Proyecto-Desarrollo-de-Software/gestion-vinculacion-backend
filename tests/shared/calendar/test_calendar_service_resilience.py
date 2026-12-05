@@ -17,6 +17,7 @@ from app.shared.calendar.schemas.calendar_schema import (
 )
 from app.shared.calendar.services.calendar_service import (
     CalendarEventNotFoundError,
+    CalendarPaginationLimitError,
     CalendarService,
     CalendarTimeoutError,
     CalendarUnavailableError,
@@ -206,7 +207,7 @@ def test_watch_events_does_not_retry_on_timeout() -> None:
 
 
 def test_list_events_incremental_respects_max_pages() -> None:
-    """Valida que list_events_incremental detenga la paginación al alcanzar max_pages."""
+    """Valida que list_events_incremental lance CalendarPaginationLimitError al alcanzar max_pages."""
     service = CalendarService()
     mock_client = MagicMock()
     pages = [
@@ -215,11 +216,12 @@ def test_list_events_incremental_respects_max_pages() -> None:
     ]
     mock_client.events.return_value.list.return_value.execute.side_effect = pages
 
-    with patch.object(service, "get_client", return_value=mock_client):
-        items, next_token = service.list_events_incremental(max_pages=3)
+    with (
+        patch.object(service, "get_client", return_value=mock_client),
+        pytest.raises(CalendarPaginationLimitError),
+    ):
+        service.list_events_incremental(max_pages=3)
 
-    assert len(items) == 3
-    assert next_token is None
     assert mock_client.events.return_value.list.call_count == 3
 
 

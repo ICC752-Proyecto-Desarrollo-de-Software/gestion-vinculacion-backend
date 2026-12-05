@@ -20,6 +20,7 @@ from app.shared.calendar.schemas.calendar_schema import (
 )
 from app.shared.calendar.services.calendar_transport import (
     CalendarEventNotFoundError,
+    CalendarPaginationLimitError,
     CalendarUnavailableError,
     _execute_once,
     _execute_with_retry,
@@ -206,7 +207,11 @@ def collect_incremental_pages(
     params: dict[str, Any],
     max_pages: int,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Itera sobre las páginas incrementales hasta completar o alcanzar max_pages."""
+    """Itera sobre las páginas incrementales hasta completar o alcanzar max_pages.
+
+    Raises:
+        CalendarPaginationLimitError: Si se agota ``max_pages`` con ``nextPageToken`` aún pendiente.
+    """
     all_items: list[dict[str, Any]] = []
     page_token: str | None = None
     for _ in range(max_pages):
@@ -222,7 +227,9 @@ def collect_incremental_pages(
         if not page_token:
             return all_items, events_result.get("nextSyncToken")
 
-    logger.warning(
-        f"Sincronización incremental alcanzó el límite de {max_pages} páginas; se detiene la paginación."
+    logger.error(
+        f"Sincronización incremental alcanzó el límite de {max_pages} páginas con resultados pendientes."
     )
-    return all_items, None
+    raise CalendarPaginationLimitError(
+        f"La sincronización incremental excedió el límite de {max_pages} páginas con resultados pendientes."
+    )
