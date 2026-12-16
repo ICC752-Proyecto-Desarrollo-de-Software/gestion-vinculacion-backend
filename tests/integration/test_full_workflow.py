@@ -19,6 +19,7 @@ from fastapi import status
 
 from tests.integration.conftest import (
     IntegrationEnv,
+    future_monday_window,
     seed_academic_catalog,
     seed_base_roles,
     seed_coordinator,
@@ -110,7 +111,13 @@ async def test_full_lifecycle_workflow_integration(
         assert res_app.status_code == status.HTTP_200_OK
         assert res_app.json()["status"] == "aprobado"
 
-    # 3. Creación de actividad (lunes 2027-04-12 10:00-13:00 = 3.0h, 10.000 CLP/h)
+    # 3. Creación de actividad futura en lunes (3.0h, 10.000 CLP/h)
+    start_dt, end_dt, req_year, req_semester = future_monday_window(
+        weeks_ahead=2, start_hour=10, duration_hours=3
+    )
+    report_month = start_dt.month
+    report_year = start_dt.year
+
     res_act = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-e2e-coord"),
@@ -118,8 +125,8 @@ async def test_full_lifecycle_workflow_integration(
             "title": "Charla Vocacional Liceo Pablo Neruda",
             "description": "Actividad de difusión E2E",
             "location": "Temuco",
-            "start_datetime": "2027-04-12T10:00:00-04:00",
-            "end_datetime": "2027-04-12T13:00:00-04:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "activity_type": "charla",
             "activity_hourly_payment": 10000,
         },
@@ -127,9 +134,9 @@ async def test_full_lifecycle_workflow_integration(
     assert res_act.status_code == status.HTTP_201_CREATED
     activity_id = res_act.json()["id_activity"]
 
-    # Laborante A carga horario con choque (lunes 09:00-11:30 en 2027-1)
+    # Laborante A carga horario con choque (lunes 09:00-11:30 en mismo periodo)
     res_sched = await integration_env.client.put(
-        "/api/student-staff/availability?year=2027&semester=1",
+        f"/api/student-staff/availability?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-e2e-busy"),
         json={
             "blocks": [
@@ -213,7 +220,7 @@ async def test_full_lifecycle_workflow_integration(
 
     # 6. Reportes de pago JSON, XLSX en streaming y KPIs del laborante
     res_pay = await integration_env.client.get(
-        "/api/reports/payments?month=4&year=2027",
+        f"/api/reports/payments?month={report_month}&year={report_year}",
         headers=integration_env.auth_headers("token-e2e-coord"),
     )
     assert res_pay.status_code == status.HTTP_200_OK
@@ -223,22 +230,29 @@ async def test_full_lifecycle_workflow_integration(
     assert pay_data["total_payment_clp"] == 30000
 
     res_export = await integration_env.client.get(
-        "/api/reports/payments/export?month=4&year=2027&export_type=daily",
+        f"/api/reports/payments/export?month={report_month}&year={report_year}&export_type=daily",
         headers=integration_env.auth_headers("token-e2e-coord"),
     )
     assert res_export.status_code == status.HTTP_200_OK
+    expected_filename = f"planilla_pagos_detalle_{report_year}_{report_month:02d}.xlsx"
     assert (
-        'attachment; filename="planilla_pagos_detalle_2027_04.xlsx"'
+        f'attachment; filename="{expected_filename}"'
         in res_export.headers["content-disposition"]
     )
     xlsx_stream = io.BytesIO(res_export.content)
     assert zipfile.is_zipfile(xlsx_stream)
     wb = openpyxl.load_workbook(xlsx_stream)
-    assert wb.active is not None
-    assert wb.active.max_row >= 2
+    ws = wb.active
+    assert ws is not None
+    assert ws.max_row == 2
+    assert ws.cell(2, 2).value == "Martín Reyes"
+    assert ws.cell(2, 3).value == "2021502"
+    assert ws.cell(2, 5).value == 3.0
+    assert ws.cell(2, 6).value == 10000
+    assert ws.cell(2, 7).value == 30000
 
     res_kpis = await integration_env.client.get(
-        "/api/reports/my-kpis?month=4&year=2027",
+        f"/api/reports/my-kpis?month={report_month}&year={report_year}",
         headers=integration_env.auth_headers("token-e2e-free"),
     )
     assert res_kpis.status_code == status.HTTP_200_OK

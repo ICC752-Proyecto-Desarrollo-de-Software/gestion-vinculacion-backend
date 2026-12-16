@@ -2,14 +2,16 @@
 
 import io
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import openpyxl
 import pytest
 from fastapi import status
+from pydantic import SecretStr
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.modules.activities.models.activity_model import Activity, ActivityStatus
 from app.modules.activities.repositories.activity_repository import ActivityRepository
 from app.modules.activities.services.activity_sync_service import ActivitySyncService
@@ -17,6 +19,7 @@ from app.modules.application_call.models.activity_staff_model import ActivitySta
 from app.shared.calendar.services.calendar_sync_service import CalendarSyncService
 from tests.integration.conftest import (
     IntegrationEnv,
+    future_monday_window,
     seed_academic_catalog,
     seed_approved_student_staff,
     seed_coordinator,
@@ -51,6 +54,9 @@ async def test_activities_crud_reschedule_notification_and_cancellation(
         )
 
     # 1. Crear actividad futura
+    start_dt, end_dt, _, _ = future_monday_window(
+        weeks_ahead=2, start_hour=10, duration_hours=3
+    )
     res_create = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-coord-act"),
@@ -58,8 +64,8 @@ async def test_activities_crud_reschedule_notification_and_cancellation(
             "title": "Feria Vocacional Temuco",
             "description": "Stand de ingeniería",
             "location": "Gimnasio Olímpico UFRO",
-            "start_datetime": "2027-06-15T10:00:00-04:00",
-            "end_datetime": "2027-06-15T13:00:00-04:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "activity_type": "feria",
             "activity_hourly_payment": 15000,
         },
@@ -98,17 +104,30 @@ async def test_activities_crud_reschedule_notification_and_cancellation(
         await session.commit()
 
     # 3. Reprogramar fecha -> actualiza BD/Calendar y dispara correo real
+    new_start = start_dt + timedelta(days=1, hours=4)
+    new_end = new_start + timedelta(hours=3)
     res_patch = await integration_env.client.patch(
         f"/api/activities/{activity_id}",
         headers=integration_env.auth_headers("token-coord-act"),
         json={
-            "start_datetime": "2027-06-16T14:00:00-04:00",
-            "end_datetime": "2027-06-16T17:00:00-04:00",
+            "start_datetime": new_start.isoformat(),
+            "end_datetime": new_end.isoformat(),
         },
     )
     assert res_patch.status_code == status.HTTP_200_OK
+    patched_json = res_patch.json()
+    assert datetime.fromisoformat(patched_json["start_datetime"]) == new_start
+    assert datetime.fromisoformat(patched_json["end_datetime"]) == new_end
     assert len(integration_env.email_sender.sent) == 1
     assert "notif.staff@ufromail.cl" in integration_env.email_sender.sent[0]["To"]
+
+    async with integration_env.session_maker() as session:
+        updated_row = await session.scalar(
+            select(Activity).where(Activity.id_activity == activity_id)
+        )
+    assert updated_row is not None
+    assert updated_row.activity_start_datetime == new_start
+    assert updated_row.activity_end_datetime == new_end
 
     # 4. Cancelar actividad -> marca cancelada en BD y notifica al asignado
     integration_env.email_sender.sent.clear()
@@ -294,7 +313,7 @@ async def test_attendance_atomic_rollback_and_payment_reports_kpis(
     assert pay_data["total_payment_clp"] == 36000
     assert pay_data["items"][0]["enrollment_number"] == "2021200"
 
-    # Exportación XLSX daily y sbl con rango explícito de fechas
+    # Exportación XLSX daily y sbl con rango explícito de fechas y validación de celdas
     for export_type, expected_file in (
         ("daily", "planilla_pagos_detalle_2026_11.xlsx"),
         ("sbl", "planilla_sbl_consolidada_2026_11.xlsx"),
@@ -309,8 +328,19 @@ async def test_attendance_atomic_rollback_and_payment_reports_kpis(
         xlsx_bytes = io.BytesIO(res_xlsx.content)
         assert zipfile.is_zipfile(xlsx_bytes)
         wb = openpyxl.load_workbook(xlsx_bytes)
-        assert wb.active is not None
-        assert wb.active.max_row >= 2
+        ws = wb.active
+        assert ws is not None
+        assert ws.max_row == 2
+        if export_type == "daily":
+            assert ws.cell(2, 2).value == "Martín Reyes"
+            assert ws.cell(2, 3).value == "2021200"
+            assert ws.cell(2, 5).value == 3.0
+            assert ws.cell(2, 6).value == 12000
+            assert ws.cell(2, 7).value == 36000
+        else:
+            assert ws.cell(2, 1).value == "2021200"
+            assert ws.cell(2, 4).value == 36000
+            assert ws.cell(2, 5).value == 11
 
     # KPIs personales de diciembre 2026 (actual = 2h/30000; previo = nov 3h/36000)
     res_kpis = await integration_env.client.get(
@@ -334,8 +364,20 @@ async def test_attendance_atomic_rollback_and_payment_reports_kpis(
 @pytest.mark.anyio
 async def test_activity_expiration_and_calendar_sync_against_real_db(
     integration_env: IntegrationEnv,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Valida transición por expiración TIMESTAMPTZ y reconciliación Calendar -> Postgres."""
+    """Valida transición por expiración TIMESTAMPTZ, webhook HTTP y sync Calendar -> Postgres."""
+    future_start, future_end, _, _ = future_monday_window(
+        weeks_ahead=4, start_hour=9, duration_hours=2
+    )
+    ext1_start, ext1_end, _, _ = future_monday_window(
+        weeks_ahead=6, start_hour=10, duration_hours=2
+    )
+    ext2_start = ext1_start + timedelta(days=1)
+    ext2_end = ext1_end + timedelta(days=1)
+    future_resched_start = future_start + timedelta(days=2, hours=5)
+    future_resched_end = future_resched_start + timedelta(hours=2, minutes=30)
+
     async with integration_env.session_maker() as session:
         coord_primary = await seed_coordinator(
             session,
@@ -361,8 +403,8 @@ async def test_activity_expiration_and_calendar_sync_against_real_db(
         )
         future_act = Activity(
             id_activity="evt-exp-future",
-            activity_start_datetime=datetime(2027, 8, 1, 9, 0, tzinfo=SANTIAGO_TZ),
-            activity_end_datetime=datetime(2027, 8, 1, 11, 0, tzinfo=SANTIAGO_TZ),
+            activity_start_datetime=future_start,
+            activity_end_datetime=future_end,
             activity_type="charla",
             activity_status=ActivityStatus.SCHEDULED,
             activity_id_coordinator=coord_primary.id_coordinator,
@@ -384,27 +426,35 @@ async def test_activity_expiration_and_calendar_sync_against_real_db(
         )
         assert updated_count == 1
 
-        # Reconciliación incremental vía CalendarSyncService -> ActivitySyncService
+        # Verificar transición efectiva en BD antes de la sincronización posterior
+        expired_row = await repo.get_by_id("evt-exp-past")
+        future_row = await repo.get_by_id("evt-exp-future")
+        assert expired_row is not None
+        assert expired_row.activity_status == ActivityStatus.FINISHED
+        assert future_row is not None
+        assert future_row.activity_status == ActivityStatus.SCHEDULED
+
+        # Reconciliación incremental vía webhook HTTP POST /api/calendar/notifications
         integration_env.calendar.incremental_events = [
             {
                 "id": "ext-new-known",
                 "status": "confirmed",
                 "creator": {"email": "coord.secundario@ufrontera.cl"},
-                "start": {"dateTime": "2027-09-01T10:00:00-04:00"},
-                "end": {"dateTime": "2027-09-01T12:00:00-04:00"},
+                "start": {"dateTime": ext1_start.isoformat()},
+                "end": {"dateTime": ext1_end.isoformat()},
             },
             {
                 "id": "ext-new-fallback",
                 "status": "confirmed",
                 "creator": {"email": "desconocido@externo.cl"},
-                "start": {"dateTime": "2027-09-02T10:00:00-04:00"},
-                "end": {"dateTime": "2027-09-02T12:00:00-04:00"},
+                "start": {"dateTime": ext2_start.isoformat()},
+                "end": {"dateTime": ext2_end.isoformat()},
             },
             {
                 "id": "evt-exp-future",
                 "status": "confirmed",
-                "start": {"dateTime": "2027-08-05T14:00:00-04:00"},
-                "end": {"dateTime": "2027-08-05T16:30:00-04:00"},
+                "start": {"dateTime": future_resched_start.isoformat()},
+                "end": {"dateTime": future_resched_end.isoformat()},
             },
             {
                 "id": "evt-exp-past",
@@ -414,24 +464,38 @@ async def test_activity_expiration_and_calendar_sync_against_real_db(
 
         sync_service = CalendarSyncService(session, integration_env.calendar)
         assert isinstance(sync_service.activity_sync_service, ActivitySyncService)
-        next_token = await sync_service.process_notification()
-        assert next_token == "fake-sync-token-1"
 
+    monkeypatch.setattr(
+        settings,
+        "GOOGLE_CALENDAR_WEBHOOK_SECRET",
+        SecretStr("integration-webhook-secret"),
+    )
+    res_webhook = await integration_env.client.post(
+        "/api/calendar/notifications",
+        headers={
+            "X-Goog-Channel-ID": "chan-integration-1",
+            "X-Goog-Channel-Token": "integration-webhook-secret",
+            "X-Goog-Resource-State": "exists",
+        },
+    )
+    assert res_webhook.status_code == status.HTTP_200_OK
+    assert res_webhook.json()["status"] == "queued"
+
+    async with integration_env.session_maker() as session:
+        repo = ActivityRepository(session)
         act_known = await repo.get_by_id("ext-new-known")
         act_fallback = await repo.get_by_id("ext-new-fallback")
         act_updated = await repo.get_by_id("evt-exp-future")
         act_cancelled = await repo.get_by_id("evt-exp-past")
         act_still_canc = await repo.get_by_id("evt-exp-cancelled")
 
-        assert act_known is not None
-        assert act_known.activity_id_coordinator == coord_secondary.id_coordinator
-        assert act_fallback is not None
-        assert act_fallback.activity_id_coordinator == coord_primary.id_coordinator
-        assert act_updated is not None
-        assert act_updated.activity_start_datetime == datetime(
-            2027, 8, 5, 14, 0, tzinfo=SANTIAGO_TZ
-        )
-        assert act_cancelled is not None
-        assert act_cancelled.activity_status == ActivityStatus.CANCELLED
-        assert act_still_canc is not None
-        assert act_still_canc.activity_status == ActivityStatus.CANCELLED
+    assert act_known is not None
+    assert act_known.activity_id_coordinator == coord_secondary.id_coordinator
+    assert act_fallback is not None
+    assert act_fallback.activity_id_coordinator == coord_primary.id_coordinator
+    assert act_updated is not None
+    assert act_updated.activity_start_datetime == future_resched_start
+    assert act_cancelled is not None
+    assert act_cancelled.activity_status == ActivityStatus.CANCELLED
+    assert act_still_canc is not None
+    assert act_still_canc.activity_status == ActivityStatus.CANCELLED

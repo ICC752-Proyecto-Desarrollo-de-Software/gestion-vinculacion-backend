@@ -7,6 +7,7 @@ from sqlalchemy import func, select, text
 from app.auth.models.user_model import User
 from tests.integration.conftest import (
     IntegrationEnv,
+    future_monday_window,
     seed_base_roles,
     seed_coordinator,
 )
@@ -157,13 +158,14 @@ async def test_cross_role_rbac_enforcement_against_real_guards(
         )
         assert resp.status_code == status.HTTP_403_FORBIDDEN, f"{method} {path}"
 
+    start_dt, end_dt, _, _ = future_monday_window(weeks_ahead=2)
     res_create_act = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-student-rbac"),
         json={
             "title": "Intento no autorizado",
-            "start_datetime": "2027-04-10T10:00:00-04:00",
-            "end_datetime": "2027-04-10T12:00:00-04:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "activity_type": "charla",
         },
     )

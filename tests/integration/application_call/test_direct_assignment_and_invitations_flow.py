@@ -12,10 +12,12 @@ from app.modules.application_call.models.activity_staff_model import ActivitySta
 from app.modules.student_staff.models.student_staff_model import StaffStatus
 from tests.integration.conftest import (
     IntegrationEnv,
+    future_monday_window,
     seed_academic_catalog,
     seed_approved_student_staff,
     seed_coordinator,
 )
+from tests.integration.fakes import assert_has_valid_ics_attachment
 
 
 @pytest.mark.anyio
@@ -76,21 +78,24 @@ async def test_staff_search_and_direct_assignment_against_real_db(
     assert res_search.status_code == status.HTTP_200_OK
     assert [item["id_staff"] for item in res_search.json()] == [staff_ok.id_staff]
 
-    # 2. Crear actividad para asignación directa
+    # 2. Crear actividad futura para asignación directa
+    start_dt, end_dt, _, _ = future_monday_window(
+        weeks_ahead=2, start_hour=10, duration_hours=2
+    )
     res_act = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-coord-direct"),
         json={
             "title": "Conversatorio Asignación Directa",
-            "start_datetime": "2027-07-08T10:00:00-04:00",
-            "end_datetime": "2027-07-08T12:00:00-04:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "activity_type": "conversatorio",
         },
     )
     assert res_act.status_code == status.HTTP_201_CREATED
     activity_id = res_act.json()["id_activity"]
 
-    # 3. Asignación directa y verificación de duplicado 409
+    # 3. Asignación directa y verificación de duplicado 409 + correo con .ics
     res_assign = await integration_env.client.post(
         f"/api/application-call/activities/{activity_id}/staff",
         headers=integration_env.auth_headers("token-coord-direct"),
@@ -100,6 +105,10 @@ async def test_staff_search_and_direct_assignment_against_real_db(
     assert res_assign.json()["act_staff_id_activity"] == activity_id
     assert res_assign.json()["act_staff_id_staff"] == staff_ok.id_staff
     assert len(integration_env.email_sender.sent) == 1
+    assert "direct.ok@ufromail.cl" in integration_env.email_sender.sent[0]["To"]
+    assert_has_valid_ics_attachment(
+        integration_env.email_sender.sent[0], "Conversatorio Asignación Directa"
+    )
 
     res_dup = await integration_env.client.post(
         f"/api/application-call/activities/{activity_id}/staff",
@@ -145,13 +154,16 @@ async def test_invitations_full_lifecycle_and_check_constraint(
             lastname="Mora",
         )
 
+    start_dt, end_dt, _, _ = future_monday_window(
+        weeks_ahead=3, start_hour=9, duration_hours=3
+    )
     res_act = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-coord-inv"),
         json={
             "title": "Pasantía Campus",
-            "start_datetime": "2027-08-19T09:00:00-04:00",
-            "end_datetime": "2027-08-19T12:00:00-04:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "activity_type": "pasantia",
         },
     )
@@ -194,7 +206,7 @@ async def test_invitations_full_lifecycle_and_check_constraint(
     )
     assert res_other.status_code == status.HTTP_403_FORBIDDEN
 
-    # 4. Rechazar invitación -> cumple CheckConstraint (responded_at IS NOT NULL)
+    # 4. Rechazar invitación -> cumple CheckConstraint (responded_at IS NOT NULL en BD)
     res_reject = await integration_env.client.patch(
         f"/api/application-call/invitations/{inv_id}",
         headers=integration_env.auth_headers("token-inv-1"),
@@ -203,6 +215,14 @@ async def test_invitations_full_lifecycle_and_check_constraint(
     assert res_reject.status_code == status.HTTP_200_OK
     assert res_reject.json()["status"] == "rechazada"
     assert res_reject.json()["responded_at"] is not None
+
+    async with integration_env.session_maker() as session:
+        rejected_db = await session.scalar(
+            select(ActivityInvitation).where(ActivityInvitation.id_invitation == inv_id)
+        )
+    assert rejected_db is not None
+    assert rejected_db.invitation_status == InvitationStatus.REJECTED
+    assert rejected_db.invitation_responded_at is not None
 
     # 5. Reenviar reutiliza la fila y la vuelve a pendiente + responded_at None
     integration_env.email_sender.sent.clear()
@@ -227,6 +247,10 @@ async def test_invitations_full_lifecycle_and_check_constraint(
     assert res_accept.status_code == status.HTTP_200_OK
     assert res_accept.json()["status"] == "aceptada"
     assert len(integration_env.email_sender.sent) == 1
+    assert "inv1@ufromail.cl" in integration_env.email_sender.sent[0]["To"]
+    assert_has_valid_ics_attachment(
+        integration_env.email_sender.sent[0], "Pasantía Campus"
+    )
 
     async with integration_env.session_maker() as session:
         inv_db = await session.scalar(

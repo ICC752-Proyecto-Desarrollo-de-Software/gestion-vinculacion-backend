@@ -7,7 +7,7 @@ import subprocess
 import sys
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
@@ -37,6 +37,7 @@ from app.modules.student_staff.models.student_staff_model import (
 from app.shared.calendar.services.calendar_service import get_calendar_service
 from app.shared.calendar.services.calendar_state_store import calendar_state_store
 from app.shared.notifications.services.email_sender_service import get_email_sender
+from app.shared.time_utils import SANTIAGO_TZ, resolve_academic_period
 from tests.conftest import InMemoryEmailSender
 from tests.integration.fakes import FakeCalendarService, FakeFirebaseRegistry
 
@@ -88,7 +89,11 @@ def _resolve_test_db_target() -> _DbTarget:
         parsed = make_url(raw_url)
         target = _DbTarget(
             user=parsed.username or settings.POSTGRES_USER,
-            password=parsed.password or settings.POSTGRES_PASSWORD,
+            password=(
+                parsed.password
+                if parsed.password is not None
+                else settings.POSTGRES_PASSWORD
+            ),
             host=parsed.host or settings.POSTGRES_HOST,
             port=int(parsed.port or settings.POSTGRES_PORT),
             database=parsed.database or f"{settings.POSTGRES_DB}_test",
@@ -116,6 +121,20 @@ def _resolve_test_db_target() -> _DbTarget:
 
 async def _ensure_test_database_exists(target: _DbTarget) -> None:
     """Verifica conexión a PostgreSQL y crea la BD aislada de pruebas si aún no existe."""
+    try:
+        conn = await asyncpg.connect(
+            user=target.user,
+            password=target.password,
+            host=target.host,
+            port=target.port,
+            database=target.database,
+            timeout=3.0,
+        )
+        await conn.close()
+        return
+    except asyncpg.InvalidCatalogNameError:
+        pass
+
     conn = await asyncpg.connect(
         user=target.user,
         password=target.password,
@@ -199,12 +218,39 @@ async def db_session_maker(
         class_=AsyncSession,
         expire_on_commit=False,
     )
-    await _truncate_all_tables(session_maker)
     try:
+        await _truncate_all_tables(session_maker)
         yield session_maker
     finally:
-        await _truncate_all_tables(session_maker)
-        await engine.dispose()
+        try:
+            await _truncate_all_tables(session_maker)
+        finally:
+            await engine.dispose()
+
+
+def future_monday_window(
+    *,
+    weeks_ahead: int = 2,
+    start_hour: int = 10,
+    duration_hours: int = 2,
+) -> tuple[datetime, datetime, int, int]:
+    """Calcula un lunes futuro en America/Santiago junto a su año y semestre académico."""
+    now_local = datetime.now(SANTIAGO_TZ)
+    days_until_monday = (7 - now_local.weekday()) % 7 or 7
+    target_date = now_local.date() + timedelta(
+        days=days_until_monday + 7 * max(weeks_ahead - 1, 0)
+    )
+    start_dt = datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        start_hour,
+        0,
+        tzinfo=SANTIAGO_TZ,
+    )
+    end_dt = start_dt + timedelta(hours=duration_hours)
+    year, semester = resolve_academic_period(start_dt)
+    return start_dt, end_dt, year, semester
 
 
 @dataclass

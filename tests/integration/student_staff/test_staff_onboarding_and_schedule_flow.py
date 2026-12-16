@@ -1,8 +1,12 @@
 """Pruebas de integración para catálogo académico, onboarding de laborantes y horarios."""
 
+import io
+
+import openpyxl
 import pytest
 from fastapi import status
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.modules.student_staff.models.academic_schedule_model import AcademicSchedule
 from app.modules.student_staff.models.student_staff_model import (
@@ -11,6 +15,7 @@ from app.modules.student_staff.models.student_staff_model import (
 )
 from tests.integration.conftest import (
     IntegrationEnv,
+    future_monday_window,
     seed_academic_catalog,
     seed_approved_student_staff,
     seed_base_roles,
@@ -211,9 +216,13 @@ async def test_schedule_crud_comments_and_batch_availability_check(
             lastname="Disponible",
         )
 
-    # 1. Laborante ocupado registra bloque lunes (weekday=1) 09:00-11:00 en 2026-2
+    start_dt, end_dt, req_year, req_semester = future_monday_window(
+        weeks_ahead=2, start_hour=10, duration_hours=2
+    )
+
+    # 1. Laborante ocupado registra bloque lunes (weekday=1) 09:00-11:00
     res_put = await integration_env.client.put(
-        "/api/student-staff/availability?year=2026&semester=2",
+        f"/api/student-staff/availability?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-busy"),
         json={
             "schedule_comments": "Solo mañanas libres los martes",
@@ -235,7 +244,7 @@ async def test_schedule_crud_comments_and_batch_availability_check(
 
     # 2. Actualizar y luego eliminar comentario
     res_patch_comment = await integration_env.client.patch(
-        "/api/student-staff/availability/comment?year=2026&semester=2",
+        f"/api/student-staff/availability/comment?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-busy"),
         json={"schedule_comments": "Actualizado desde integración"},
     )
@@ -245,7 +254,7 @@ async def test_schedule_crud_comments_and_batch_availability_check(
     )
 
     res_del_comment = await integration_env.client.delete(
-        "/api/student-staff/availability/comment?year=2026&semester=2",
+        f"/api/student-staff/availability/comment?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-busy"),
     )
     assert res_del_comment.status_code == status.HTTP_200_OK
@@ -253,26 +262,27 @@ async def test_schedule_crud_comments_and_batch_availability_check(
 
     # 3. Consulta individual y por coordinador
     res_get_mine = await integration_env.client.get(
-        "/api/student-staff/availability?year=2026&semester=2",
+        f"/api/student-staff/availability?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-busy"),
     )
     assert res_get_mine.status_code == status.HTTP_200_OK
     assert len(res_get_mine.json()["class_blocks"]) == 1
 
     res_coord_view = await integration_env.client.get(
-        f"/api/student-staff/availability/staff/{staff_busy.id_staff}?year=2026&semester=2",
+        f"/api/student-staff/availability/staff/{staff_busy.id_staff}"
+        f"?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-coord-sched"),
     )
     assert res_coord_view.status_code == status.HTTP_200_OK
     assert res_coord_view.json()["schedule_id_staff"] == staff_busy.id_staff
 
-    # 4. Verificación masiva en lunes 2026-11-09 10:00-12:00 (2do semestre)
+    # 4. Verificación masiva en lunes futuro 10:00-12:00
     res_check = await integration_env.client.post(
         "/api/student-staff/availability/check",
         headers=integration_env.auth_headers("token-coord-sched"),
         json={
-            "start_datetime": "2026-11-09T10:00:00-03:00",
-            "end_datetime": "2026-11-09T12:00:00-03:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "staff_ids": [staff_busy.id_staff, staff_free.id_staff],
         },
     )
@@ -285,5 +295,44 @@ async def test_schedule_crud_comments_and_batch_availability_check(
     assert by_id[staff_free.id_staff]["is_busy"] is False
 
     async with integration_env.session_maker() as session:
-        count_sched = await session.scalar(select(AcademicSchedule))
-    assert count_sched is not None
+        sched_db = await session.scalar(
+            select(AcademicSchedule)
+            .options(selectinload(AcademicSchedule.class_blocks))
+            .where(AcademicSchedule.schedule_id_staff == staff_busy.id_staff)
+        )
+    assert sched_db is not None
+    assert sched_db.schedule_comments is None
+    assert len(sched_db.class_blocks) == 1
+
+    # 5. Carga de horario mediante archivo .xlsx real en /availability/upload
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append(["Asignatura", "Código", "Día", "Inicio", "Fin"])
+    ws.append(["Redes de Computadores", "ICC410", 2, "14:00", "16:00"])
+    xlsx_buf = io.BytesIO()
+    wb.save(xlsx_buf)
+    xlsx_buf.seek(0)
+
+    res_upload = await integration_env.client.post(
+        "/api/student-staff/availability/upload",
+        headers=integration_env.auth_headers("token-free"),
+        data={
+            "year": str(req_year),
+            "semester": str(req_semester),
+            "comments": "Cargado desde Excel",
+        },
+        files={
+            "file": (
+                "horario.xlsx",
+                xlsx_buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert res_upload.status_code == status.HTTP_201_CREATED
+    uploaded = res_upload.json()
+    assert uploaded["schedule_comments"] == "Cargado desde Excel"
+    assert len(uploaded["class_blocks"]) == 1
+    assert uploaded["class_blocks"][0]["block_subject_code"] == "ICC410"
+    assert uploaded["class_blocks"][0]["block_weekday"] == 2

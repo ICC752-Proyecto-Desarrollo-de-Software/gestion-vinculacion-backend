@@ -15,10 +15,12 @@ from app.modules.application_call.models.call_application_model import (
 )
 from tests.integration.conftest import (
     IntegrationEnv,
+    future_monday_window,
     seed_academic_catalog,
     seed_approved_student_staff,
     seed_coordinator,
 )
+from tests.integration.fakes import assert_has_valid_ics_attachment
 
 
 @pytest.mark.anyio
@@ -83,7 +85,10 @@ async def test_application_call_rn01_filtering_and_atomic_selection_flow(
             lastname="Agro",
         )
 
-    # Actividad en lunes 2027-04-12 10:00-12:00 (1er semestre 2027)
+    # Actividad futura en lunes 10:00-12:00
+    start_dt, end_dt, req_year, req_semester = future_monday_window(
+        weeks_ahead=2, start_hour=10, duration_hours=2
+    )
     res_act = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-coord-calls"),
@@ -91,8 +96,8 @@ async def test_application_call_rn01_filtering_and_atomic_selection_flow(
             "title": "Charla Ingeniería Temuco",
             "description": "Actividad vocacional FICA",
             "location": "Liceo Camilo Henríquez",
-            "start_datetime": "2027-04-12T10:00:00-04:00",
-            "end_datetime": "2027-04-12T12:00:00-04:00",
+            "start_datetime": start_dt.isoformat(),
+            "end_datetime": end_dt.isoformat(),
             "activity_type": "charla",
             "activity_hourly_payment": 15000,
         },
@@ -100,9 +105,9 @@ async def test_application_call_rn01_filtering_and_atomic_selection_flow(
     assert res_act.status_code == status.HTTP_201_CREATED
     activity_id = res_act.json()["id_activity"]
 
-    # Laborante A registra bloque lunes 09:30-11:30 en 2027-1 (choca con la actividad)
+    # Laborante A registra bloque lunes 09:30-11:30 en el mismo periodo (choca)
     res_sched = await integration_env.client.put(
-        "/api/student-staff/availability?year=2027&semester=1",
+        f"/api/student-staff/availability?year={req_year}&semester={req_semester}",
         headers=integration_env.auth_headers("token-busy-call"),
         json={
             "blocks": [
@@ -162,7 +167,30 @@ async def test_application_call_rn01_filtering_and_atomic_selection_flow(
     assert res_avail_b.json()[0]["id_call"] == call_id
     assert res_avail_b.json()[0]["my_status"] is None
 
-    # 3. Postulaciones: A falla con 409 (RN-01); B y C aceptan con 201
+    # Segunda convocatoria sobre la misma actividad -> 409 (UniqueConstraint)
+    res_dup_call = await integration_env.client.post(
+        "/api/application-call/",
+        headers=integration_env.auth_headers("token-coord-calls"),
+        json={"activity_id": activity_id, "degree_ids": [deg_info_id]},
+    )
+    assert res_dup_call.status_code == status.HTTP_409_CONFLICT
+
+    # Listado general de coordinador muestra la convocatoria abierta
+    res_list_calls = await integration_env.client.get(
+        "/api/application-call/",
+        headers=integration_env.auth_headers("token-coord-calls"),
+    )
+    assert res_list_calls.status_code == status.HTTP_200_OK
+    assert [c["id_call"] for c in res_list_calls.json()] == [call_id]
+
+    # 3. Postulaciones: A falla con 409 (RN-01); otra facultad falla con 403; B y C aceptan con 201
+    res_apply_other = await integration_env.client.post(
+        f"/api/application-call/{call_id}/applications",
+        headers=integration_env.auth_headers("token-other-fac"),
+        json={"status": "aceptada"},
+    )
+    assert res_apply_other.status_code == status.HTTP_403_FORBIDDEN
+
     res_apply_busy = await integration_env.client.post(
         f"/api/application-call/{call_id}/applications",
         headers=integration_env.auth_headers("token-busy-call"),
@@ -236,12 +264,11 @@ async def test_application_call_rn01_filtering_and_atomic_selection_flow(
         "en_espera": 1,
     }
 
-    # Verificar adjunto .ics en correo de asignación
+    # Verificar adjunto .ics válido en correo de asignación
     assert len(integration_env.email_sender.sent) == 1
     assigned_msg = integration_env.email_sender.sent[0]
     assert "free.b@ufromail.cl" in assigned_msg["To"]
-    part_types = [part.get_content_type() for part in assigned_msg.walk()]
-    assert "text/calendar" in part_types
+    assert_has_valid_ics_attachment(assigned_msg, "Charla Ingeniería Temuco")
 
     # Verificar persistencia en PostgreSQL
     async with integration_env.session_maker() as session:
@@ -282,6 +309,30 @@ async def test_application_call_rn01_filtering_and_atomic_selection_flow(
     assert res_my_acts.json()[0]["call_status"] == "cerrada"
     assert res_my_acts.json()[0]["attended"] is None
 
+    # 7. Promover a C desde lista de espera (en_espera -> seleccionada)
+    integration_env.email_sender.sent.clear()
+    res_promote_c = await integration_env.client.patch(
+        f"/api/application-call/{call_id}/applications/{app_c['id_application']}",
+        headers=integration_env.auth_headers("token-coord-calls"),
+        json={"status": "seleccionada"},
+    )
+    assert res_promote_c.status_code == status.HTTP_200_OK
+    assert res_promote_c.json()["status"] == "seleccionada"
+    assert len(integration_env.email_sender.sent) == 1
+    assert "free.c@ufromail.cl" in integration_env.email_sender.sent[0]["To"]
+    assert_has_valid_ics_attachment(
+        integration_env.email_sender.sent[0], "Charla Ingeniería Temuco"
+    )
+
+    async with integration_env.session_maker() as session:
+        participation_c = await session.scalar(
+            select(ActivityStaff).where(
+                ActivityStaff.act_staff_id_activity == activity_id,
+                ActivityStaff.act_staff_id_staff == staff_c.id_staff,
+            )
+        )
+    assert participation_c is not None
+
 
 @pytest.mark.anyio
 async def test_application_call_faculty_expansion_creates_degree_links(
@@ -317,13 +368,16 @@ async def test_application_call_faculty_expansion_creates_degree_links(
             token="token-fica-2",
         )
 
+    act_start, act_end, _, _ = future_monday_window(
+        weeks_ahead=3, start_hour=15, duration_hours=2
+    )
     res_act = await integration_env.client.post(
         "/api/activities/",
         headers=integration_env.auth_headers("token-coord-fac"),
         json={
             "title": "Taller FICA",
-            "start_datetime": "2027-05-20T15:00:00-04:00",
-            "end_datetime": "2027-05-20T17:00:00-04:00",
+            "start_datetime": act_start.isoformat(),
+            "end_datetime": act_end.isoformat(),
             "activity_type": "taller_vocacional",
         },
     )

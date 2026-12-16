@@ -5,6 +5,7 @@ Calendar API) manteniendo reales la lógica de negocio, guards y PostgreSQL.
 """
 
 from datetime import datetime
+from email.message import EmailMessage
 from typing import Any
 
 from app.shared.calendar.schemas.calendar_schema import (
@@ -176,3 +177,24 @@ class FakeCalendarService:
         if not show_deleted:
             items = [item for item in items if item.get("status") != "cancelled"]
         return items, self.next_sync_token
+
+
+def assert_has_valid_ics_attachment(msg: EmailMessage, expected_summary: str) -> None:
+    """Verifica que un correo contenga un adjunto text/calendar RFC 5545 válido."""
+    cal_parts = [
+        part for part in msg.walk() if part.get_content_type() == "text/calendar"
+    ]
+    assert len(cal_parts) == 1, "Se esperaba exactamente una parte MIME text/calendar."
+    raw_payload = cal_parts[0].get_payload(decode=True)
+    assert isinstance(raw_payload, bytes) and raw_payload
+    ics_text = raw_payload.decode("utf-8")
+    for token in (
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:",
+        "DTSTART:",
+        "DTEND:",
+        "SUMMARY:",
+        expected_summary,
+    ):
+        assert token in ics_text, f"Falta '{token}' en el adjunto iCalendar."
