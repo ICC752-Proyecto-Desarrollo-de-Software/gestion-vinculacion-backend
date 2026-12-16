@@ -11,13 +11,16 @@ from pathlib import Path
 import pytest
 
 MODULES = [
+    "app.auth",
     "app.modules.activities",
     "app.modules.application_call",
+    "app.modules.certificates",
+    "app.modules.student_staff",
+    "app.shared.calendar",
     "app.shared.document_generation",
     "app.shared.notifications",
     "app.shared.notifications.schemas.notification_schema",
     "app.main",
-    "app.modules.certificates",
 ]
 
 
