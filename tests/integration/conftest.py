@@ -249,6 +249,8 @@ async def integration_env(
         "app.shared.calendar.routers.calendar_router.SessionLocal",
         db_session_maker,
     )
+    monkeypatch.setattr(settings, "COORDINATOR_VALID_EMAIL", "@ufrontera.cl")
+    monkeypatch.setattr(settings, "STUDENT_STAFF_VALID_EMAIL", "@ufromail.cl")
 
     transport = httpx.ASGITransport(app=app)
     try:
