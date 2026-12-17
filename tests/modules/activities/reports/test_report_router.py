@@ -379,21 +379,22 @@ def test_my_kpis_endpoint_success(
         },
     }
 
-    with patch(
-        "app.modules.activities.services.report_service.ReportService.get_my_kpis",
-        new=AsyncMock(return_value=expected_payload),
-    ):
-        res = test_client.get("/api/reports/my-kpis?month=10&year=2026")
-        assert res.status_code == status.HTTP_200_OK
-        data = res.json()
-        assert data["month"] == 10
-        assert data["year"] == 2026
-        assert data["current"]["activities_attended"] == 3
-        assert data["current"]["total_hours"] == 6.5
-        assert data["current"]["total_payment_clp"] == 65000
-        assert data["previous"]["activities_attended"] == 1
-
-    app.dependency_overrides.clear()
+    try:
+        with patch(
+            "app.modules.activities.services.report_service.ReportService.get_my_kpis",
+            new=AsyncMock(return_value=expected_payload),
+        ):
+            res = test_client.get("/api/reports/my-kpis?month=10&year=2026")
+            assert res.status_code == status.HTTP_200_OK
+            data = res.json()
+            assert data["month"] == 10
+            assert data["year"] == 2026
+            assert data["current"]["activities_attended"] == 3
+            assert data["current"]["total_hours"] == 6.5
+            assert data["current"]["total_payment_clp"] == 65000
+            assert data["previous"]["activities_attended"] == 1
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_my_kpis_endpoint_default_santiago_period(
@@ -420,18 +421,19 @@ def test_my_kpis_endpoint_default_santiago_period(
         },
     }
 
-    with patch(
-        "app.modules.activities.services.report_service.ReportService.get_my_kpis",
-        new=AsyncMock(return_value=expected_payload),
-    ) as mock_get_kpis:
-        res = test_client.get("/api/reports/my-kpis")
-        assert res.status_code == status.HTTP_200_OK
-        data = res.json()
-        assert data["month"] == now.month
-        assert data["year"] == now.year
-        mock_get_kpis.assert_awaited_once()
-
-    app.dependency_overrides.clear()
+    try:
+        with patch(
+            "app.modules.activities.services.report_service.ReportService.get_my_kpis",
+            new=AsyncMock(return_value=expected_payload),
+        ) as mock_get_kpis:
+            res = test_client.get("/api/reports/my-kpis")
+            assert res.status_code == status.HTTP_200_OK
+            data = res.json()
+            assert data["month"] == now.month
+            assert data["year"] == now.year
+            mock_get_kpis.assert_awaited_once()
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_my_kpis_endpoint_query_validation_error(
@@ -442,19 +444,20 @@ def test_my_kpis_endpoint_query_validation_error(
     app.dependency_overrides[get_db] = lambda: mock_db
     test_client = TestClient(app)
 
-    # Mes menor a 1
-    res_low_month = test_client.get("/api/reports/my-kpis?month=0&year=2026")
-    assert res_low_month.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    try:
+        # Mes menor a 1
+        res_low_month = test_client.get("/api/reports/my-kpis?month=0&year=2026")
+        assert res_low_month.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
-    # Mes mayor a 12
-    res_high_month = test_client.get("/api/reports/my-kpis?month=13&year=2026")
-    assert res_high_month.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        # Mes mayor a 12
+        res_high_month = test_client.get("/api/reports/my-kpis?month=13&year=2026")
+        assert res_high_month.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
-    # Año menor a 2020
-    res_low_year = test_client.get("/api/reports/my-kpis?month=5&year=2019")
-    assert res_low_year.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-    app.dependency_overrides.clear()
+        # Año menor a 2020
+        res_low_year = test_client.get("/api/reports/my-kpis?month=5&year=2019")
+        assert res_low_year.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_my_kpis_endpoint_forbidden_for_non_laborante() -> None:
@@ -470,11 +473,12 @@ def test_my_kpis_endpoint_forbidden_for_non_laborante() -> None:
     app.dependency_overrides[student_staff_guard] = _mock_guard_fail
     test_client = TestClient(app)
 
-    res = test_client.get("/api/reports/my-kpis")
-    assert res.status_code == status.HTTP_403_FORBIDDEN
-    assert "requiere rol de laborante" in res.json()["detail"]
-
-    app.dependency_overrides.clear()
+    try:
+        res = test_client.get("/api/reports/my-kpis")
+        assert res.status_code == status.HTTP_403_FORBIDDEN
+        assert "requiere rol de laborante" in res.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_my_kpis_endpoint_forbidden_for_unapproved_staff(
@@ -487,15 +491,18 @@ def test_my_kpis_endpoint_forbidden_for_unapproved_staff(
     app.dependency_overrides[get_db] = lambda: mock_db
     test_client = TestClient(app)
 
-    with patch(
-        "app.modules.activities.services.report_service.ReportService.get_my_kpis",
-        side_effect=HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Acceso denegado: El usuario no cuenta con un perfil de laborante aprobado.",
-        ),
-    ):
-        res = test_client.get("/api/reports/my-kpis?month=10&year=2026")
-        assert res.status_code == status.HTTP_403_FORBIDDEN
-        assert "no cuenta con un perfil de laborante aprobado" in res.json()["detail"]
-
-    app.dependency_overrides.clear()
+    try:
+        with patch(
+            "app.modules.activities.services.report_service.ReportService.get_my_kpis",
+            side_effect=HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Acceso denegado: El usuario no cuenta con un perfil de laborante aprobado.",
+            ),
+        ):
+            res = test_client.get("/api/reports/my-kpis?month=10&year=2026")
+            assert res.status_code == status.HTTP_403_FORBIDDEN
+            assert (
+                "no cuenta con un perfil de laborante aprobado" in res.json()["detail"]
+            )
+    finally:
+        app.dependency_overrides.clear()

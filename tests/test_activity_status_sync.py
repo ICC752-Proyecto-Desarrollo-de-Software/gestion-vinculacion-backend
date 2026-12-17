@@ -17,6 +17,7 @@ from app.modules.activities.models.activity_model import (
     ActivityType,
 )
 from app.modules.activities.repositories.activity_repository import ActivityRepository
+from app.modules.activities.services.activity_service import _compute_effective_status
 from app.shared.time_utils import SANTIAGO_TZ
 
 
@@ -170,10 +171,11 @@ async def test_update_activities_status_batch_zero_rowcount() -> None:
     mock_db.execute.assert_not_called()
 
 
-def test_status_predicate_inferred_scheduled_and_finished() -> None:
-    """Valida predicados en memoria para estados SCHEDULED y FINISHED."""
-    now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=SANTIAGO_TZ)
+def test_build_status_clause_and_effective_status_consistency() -> None:
+    """Valida que _build_status_clause y _compute_effective_status sean consistentes entre sí."""
+    now = datetime.now(SANTIAGO_TZ)
     h1, h3 = timedelta(hours=1), timedelta(hours=3)
+
     act_sch_fut = create_activity_fixture(
         "a1", ActivityStatus.SCHEDULED, now + h1, now + h3
     )
@@ -184,31 +186,51 @@ def test_status_predicate_inferred_scheduled_and_finished() -> None:
     act_canc = create_activity_fixture(
         "a4", ActivityStatus.CANCELLED, now - h3, now - h1
     )
-    activities = [act_sch_fut, act_sch_exp, act_fin, act_canc]
 
-    sch = [
-        a
-        for a in activities
-        if a.activity_status == ActivityStatus.SCHEDULED
-        and a.activity_end_datetime > now
-    ]
-    assert sch == [act_sch_fut]
-
-    fin = [
-        a
-        for a in activities
-        if a.activity_status == ActivityStatus.FINISHED
-        or (
-            a.activity_status != ActivityStatus.CANCELLED
-            and a.activity_end_datetime <= now
+    assert (
+        _compute_effective_status(
+            act_sch_fut.activity_status, act_sch_fut.activity_end_datetime
         )
-    ]
-    assert fin == [act_sch_exp, act_fin]
+        == ActivityStatus.SCHEDULED
+    )
+    assert (
+        _compute_effective_status(
+            act_sch_exp.activity_status, act_sch_exp.activity_end_datetime
+        )
+        == ActivityStatus.FINISHED
+    )
+    assert (
+        _compute_effective_status(
+            act_fin.activity_status, act_fin.activity_end_datetime
+        )
+        == ActivityStatus.FINISHED
+    )
+    assert (
+        _compute_effective_status(
+            act_canc.activity_status, act_canc.activity_end_datetime
+        )
+        == ActivityStatus.CANCELLED
+    )
+
+    finished_sql = str(
+        ActivityRepository._build_status_clause(ActivityStatus.FINISHED, now)
+    )
+    scheduled_sql = str(
+        ActivityRepository._build_status_clause(ActivityStatus.SCHEDULED, now)
+    )
+    cancelled_sql = str(
+        ActivityRepository._build_status_clause(ActivityStatus.CANCELLED, now)
+    )
+
+    assert "OR" in finished_sql
+    assert "activities.activity_end_datetime <=" in finished_sql
+    assert "activities.activity_end_datetime >" in scheduled_sql
+    assert "activities.activity_end_datetime" not in cancelled_sql
 
 
-def test_status_predicate_cancelled_consistency() -> None:
-    """Valida que el predicado de canceladas sea estricto e inmune a marcas temporales."""
-    now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=SANTIAGO_TZ)
+def test_build_status_clause_preserves_cancelled_regardless_of_dates() -> None:
+    """Valida que el cálculo de estado y la cláusula SQL ignoren fechas en actividades canceladas."""
+    now = datetime.now(SANTIAGO_TZ)
     h1, h3 = timedelta(hours=1), timedelta(hours=3)
     act_canc_past = create_activity_fixture(
         "a1", ActivityStatus.CANCELLED, now - h3, now - h1
@@ -216,10 +238,21 @@ def test_status_predicate_cancelled_consistency() -> None:
     act_canc_fut = create_activity_fixture(
         "a2", ActivityStatus.CANCELLED, now + h1, now + h3
     )
-    act_sch_exp = create_activity_fixture(
-        "a3", ActivityStatus.SCHEDULED, now - h3, now - h1
-    )
-    activities = [act_canc_past, act_canc_fut, act_sch_exp]
 
-    cancelled = [a for a in activities if a.activity_status == ActivityStatus.CANCELLED]
-    assert cancelled == [act_canc_past, act_canc_fut]
+    assert (
+        _compute_effective_status(
+            act_canc_past.activity_status, act_canc_past.activity_end_datetime
+        )
+        == ActivityStatus.CANCELLED
+    )
+    assert (
+        _compute_effective_status(
+            act_canc_fut.activity_status, act_canc_fut.activity_end_datetime
+        )
+        == ActivityStatus.CANCELLED
+    )
+    cancelled_clause = ActivityRepository._build_status_clause(
+        ActivityStatus.CANCELLED, now
+    )
+    assert "activities.activity_status =" in str(cancelled_clause)
+    assert "activities.activity_end_datetime" not in str(cancelled_clause)
