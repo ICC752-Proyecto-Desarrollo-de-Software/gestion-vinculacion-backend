@@ -1,0 +1,63 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Docker
+Dockerfile*
+.dockerignore
+compose*.yml
+docker-compose*.yml
+
+# Secretos (se inyectan en runtime, nunca dentro de la imagen)
+.env
+.env.*
+!.env.example
+**/*firebase-adminsdk*.json
+**/*credentials*.json
+*.pem
+*.key
+
+# Entorno virtual (uv lo recrea dentro del contenedor)
+.venv
+venv/
+env/
+
+# Caches y bytecode de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.hypothesis/
+.tox/
+.nox/
+
+# Tests y cobertura
+tests/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+
+# Editores e IDEs
+.vscode/
+.idea/
+.history/
+*.swp
+*.swo
+.DS_Store
+
+# Agentes / documentación local
+AGENTS.md
+CLAUDE.md
+.claude/
+
+# Logs
+*.log

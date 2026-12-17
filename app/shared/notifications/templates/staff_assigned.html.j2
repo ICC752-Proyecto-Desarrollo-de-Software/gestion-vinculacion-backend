@@ -1,0 +1,16 @@
+{% extends "base.html.j2" %}
+{% block title %}Asignación confirmada{% endblock %}
+{% block content %}
+<p style="margin:0 0 8px 0;">Quedaste asignado/a a la siguiente actividad.</p>
+<p style="margin:0 0 8px 0;"><strong>
+{% if payload.via_call %}
+Fuiste seleccionado/a en la convocatoria
+{% else %}
+El coordinador te asignó directamente
+{% endif %}
+</strong></p>
+{% include "_activity_details.html.j2" %}
+<p style="margin:16px 0 0 0;">
+<a href="{{ google_calendar_url }}" style="display:inline-block;padding:10px 16px;background-color:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:4px;font-weight:bold;">Añadir a Google Calendar</a>
+</p>
+{% endblock %}

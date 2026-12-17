@@ -1,0 +1,9 @@
+{% extends "base.html.j2" %}
+{% block title %}Cambio de horario{% endblock %}
+{% block content %}
+<p style="margin:0 0 8px 0;">El horario de la siguiente actividad cambió.</p>
+<p style="margin:0 0 8px 0;padding:12px;background-color:#fffbeb;border:1px solid #d97706;color:#92400e;">
+<strong>Horario anterior:</strong> {{ payload.previous_start | datetime_es }} a {{ payload.previous_end | datetime_es }}
+</p>
+{% include "_activity_details.html.j2" %}
+{% endblock %}

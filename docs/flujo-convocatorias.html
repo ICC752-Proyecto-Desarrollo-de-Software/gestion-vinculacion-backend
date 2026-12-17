@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flujo de convocatorias</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: una columna de lectura (~880px); diagramas y tablas con scroll horizontal propio. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #1b2230;
+  --muted: #5b6577;
+  --line: #dfe3ea;
+  --accent: #2456c7;
+  --accent-soft: #e6edfb;
+  --row-new: #e9f6ee;
+  --row-chg: #fff4dc;
+  --chip-acept: #2456c7;   --chip-acept-bg: #e6edfb;
+  --chip-rech: #5b6577;    --chip-rech-bg: #eceff4;
+  --chip-sel: #18794e;     --chip-sel-bg: #e3f4ea;
+  --chip-esp: #9a5b00;     --chip-esp-bg: #fdf0d5;
+  --chip-null: #5b6577;    --chip-null-bg: #f1f3f6;
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151c; --surface: #181e28; --fg: #e4e8ef; --muted: #9aa4b5; --line: #2a3342;
+    --accent: #7fa6ff; --accent-soft: #1d2a47; --row-new: #15301f; --row-chg: #352910;
+    --chip-acept: #9dbbff; --chip-acept-bg: #1d2a47;
+    --chip-rech: #b3bccb;  --chip-rech-bg: #262d3a;
+    --chip-sel: #6fd3a0;   --chip-sel-bg: #143322;
+    --chip-esp: #f2c06b;   --chip-esp-bg: #3a2a0d;
+    --chip-null: #b3bccb;  --chip-null-bg: #222937;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #181e28; --fg: #e4e8ef; --muted: #9aa4b5; --line: #2a3342;
+  --accent: #7fa6ff; --accent-soft: #1d2a47; --row-new: #15301f; --row-chg: #352910;
+  --chip-acept: #9dbbff; --chip-acept-bg: #1d2a47;
+  --chip-rech: #b3bccb;  --chip-rech-bg: #262d3a;
+  --chip-sel: #6fd3a0;   --chip-sel-bg: #143322;
+  --chip-esp: #f2c06b;   --chip-esp-bg: #3a2a0d;
+  --chip-null: #b3bccb;  --chip-null-bg: #222937;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.6; }
+.wrap {
+  max-width: 880px; margin: 0 auto;
+  padding-block: 40px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 48px;
+}
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: 2.1rem; }
+h2 { font-size: 1.45rem; }
+h3 { font-size: 1.08rem; }
+p { margin: 0; max-width: 68ch; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.eyebrow { font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+code, .mono { font-family: var(--font-mono); font-size: .88em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+.lead { font-size: 1.05rem; color: var(--muted); }
+
+/* Tablas del modelo */
+.tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.tcard { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tcard .name { font-family: var(--font-mono); font-weight: 500; color: var(--accent); }
+.tcard .q { font-weight: 600; }
+.tcard .d { color: var(--muted); font-size: .92rem; }
+.tcard.existing .name { color: var(--muted); }
+
+.diagram { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; }
+.diagram pre.mermaid { margin: 0; background: transparent; }
+.caption { font-size: .85rem; color: var(--muted); }
+
+/* Fases */
+.phases { display: flex; flex-direction: column; gap: 28px; }
+.phase { display: grid; grid-template-columns: 44px 1fr; gap: 16px; }
+.phase .num { font-family: var(--font-display); font-size: 1.4rem; font-weight: 700; color: var(--accent); border-right: 2px solid var(--line); padding-right: 12px; text-align: right; }
+.phase .body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.phase ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.ops { font-family: var(--font-mono); font-size: .84rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow-x: auto; white-space: pre; line-height: 1.55; }
+
+/* Estados */
+.states { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.chip { display: inline-block; font-family: var(--font-mono); font-size: .78rem; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.c-acept { color: var(--chip-acept); background: var(--chip-acept-bg); }
+.c-rech { color: var(--chip-rech); background: var(--chip-rech-bg); }
+.c-sel { color: var(--chip-sel); background: var(--chip-sel-bg); }
+.c-esp { color: var(--chip-esp); background: var(--chip-esp-bg); }
+.c-null { color: var(--chip-null); background: var(--chip-null-bg); }
+
+.legend-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.legend-list li { display: grid; grid-template-columns: 120px 1fr; gap: 12px; align-items: baseline; }
+
+/* Ejemplo */
+.cast { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+.person { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; font-size: .9rem; }
+.person b { display: block; }
+.person span { color: var(--muted); }
+.step { display: flex; flex-direction: column; gap: 10px; }
+.step + .step { border-top: 1px solid var(--line); padding-top: 24px; }
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.tbl-title { font-family: var(--font-mono); font-size: .8rem; color: var(--muted); padding: 6px 12px; border-bottom: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-family: var(--font-mono); font-weight: 500; font-size: .76rem; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+tr.new td { background: var(--row-new); }
+tr.chg td { background: var(--row-chg); }
+.empty td { color: var(--muted); font-style: italic; }
+.mark { font-size: .72rem; color: var(--muted); }
+.note { border-left: 3px solid var(--accent); padding: 4px 0 4px 12px; color: var(--muted); max-width: 68ch; }
+.rowkey { display: flex; gap: 16px; flex-wrap: wrap; font-size: .82rem; color: var(--muted); }
+.rowkey i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 6px; border: 1px solid var(--line); }
+
+/* Cambios */
+.map table td:first-child { color: var(--muted); }
+.open { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+@media (max-width: 520px) {
+  .phase { grid-template-columns: 1fr; gap: 6px; }
+  .phase .num { border-right: 0; text-align: left; padding: 0; }
+  .legend-list li { grid-template-columns: 1fr; gap: 2px; }
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<header style="display:flex;flex-direction:column;gap:10px">
+  <span class="eyebrow">Gestión de Vinculación · Sección 4 del modelo de datos</span>
+  <h1>Flujo de convocatorias</h1>
+  <p class="lead">Cómo una actividad pasa de “necesito laborantes” a “estos fueron y asistieron”, qué tabla guarda cada paso y cómo cambian los estados. Este modelo ya está aprobado y registrado en la sección 4 del documento de modelos.</p>
+</header>
+
+<section>
+  <h2>La idea en una frase</h2>
+  <p>La convocatoria guarda <b>a quién va dirigida</b> (carreras). No se guarda una fila por cada laborante invitado: la fila del laborante nace <b>cuando responde</b>. El coordinador elige entre los que aceptaron, y solo los elegidos pasan a la tabla de participación, donde después se marca la asistencia.</p>
+</section>
+
+<section>
+  <h2>Las cuatro tablas y qué pregunta responde cada una</h2>
+  <div class="tables">
+    <div class="tcard">
+      <span class="name">application_calls</span>
+      <span class="q">¿Esta actividad tiene convocatoria y sigue abierta?</span>
+      <span class="d">Una fila por actividad (1:1). Estado <span class="chip c-acept">abierta</span> o <span class="chip c-rech">cerrada</span>.</span>
+    </div>
+    <div class="tcard">
+      <span class="name">application_call_degrees</span>
+      <span class="q">¿Qué carreras pueden postular?</span>
+      <span class="d">Una fila por carrera permitida. Sin filas, pueden postular todas las carreras. Si se elige una facultad, se guardan sus carreras.</span>
+    </div>
+    <div class="tcard">
+      <span class="name">call_applications</span>
+      <span class="q">¿Qué respondió cada laborante y en qué quedó?</span>
+      <span class="d">Una fila por laborante que respondió. Guarda el estado y la hora de respuesta, que define el orden de llegada.</span>
+    </div>
+    <div class="tcard">
+      <span class="name">activity_staff</span>
+      <span class="q">¿Quién trabaja en la actividad y asistió?</span>
+      <span class="d">Solo los seleccionados. Aquí se registra la asistencia, que es la base del informe de pago (RF-19).</span>
+    </div>
+  </div>
+  <p class="caption">Ya existen y solo se referencian: <code>activities</code>, <code>degrees</code>, <code>student_staff</code> y <code>class_blocks</code> (para el choque de horario, RN-01).</p>
+</section>
+
+<section>
+  <h2>Relaciones entre tablas</h2>
+  <div class="diagram">
+<pre class="mermaid">
+erDiagram
+  activities ||--o| application_calls : "tiene 0 o 1"
+  application_calls ||--o{ application_call_degrees : "dirigida a"
+  degrees ||--o{ application_call_degrees : "es filtro de"
+  application_calls ||--o{ call_applications : "recibe respuestas"
+  student_staff ||--o{ call_applications : "responde"
+  activities ||--o{ activity_staff : "tiene participantes"
+  student_staff ||--o{ activity_staff : "participa en"
+
+  application_calls {
+    int id_call PK
+    varchar call_id_activity FK "UNIQUE"
+    enum call_status "abierta o cerrada"
+    timestamptz call_created_at
+  }
+  application_call_degrees {
+    int call_degree_id_call PK,FK
+    int call_degree_id_degree PK,FK
+  }
+  call_applications {
+    int id_application PK
+    int application_id_call FK
+    int application_id_staff FK
+    enum application_status "aceptada rechazada seleccionada en_espera"
+    timestamptz application_responded_at
+  }
+  activity_staff {
+    int id_activity_staff PK
+    varchar act_staff_id_activity FK
+    int act_staff_id_staff FK
+    boolean act_staff_attended "NULL = sin registrar"
+    timestamptz act_staff_assigned_at
+    timestamptz act_staff_attendance_at
+  }
+</pre>
+  </div>
+  <p class="caption">UNIQUE <span class="mono">(application_id_call, application_id_staff)</span>: un laborante responde una sola vez por convocatoria. UNIQUE <span class="mono">(act_staff_id_activity, act_staff_id_staff)</span>: no se puede asignar dos veces a la misma persona.</p>
+</section>
+
+<section>
+  <h2>El flujo completo</h2>
+  <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  actor C as Coordinador
+  participant B as Backend
+  participant DB as PostgreSQL
+  participant M as Correo
+  actor L as Laborante
+
+  Note over C,L: Fase 1. Abrir convocatoria
+  C->>B: Crear actividad y abrir convocatoria (carreras elegidas)
+  B->>DB: INSERT application_calls (abierta)
+  B->>DB: INSERT application_call_degrees (una fila por carrera)
+  B->>DB: Calcular laborantes elegibles (solo para el correo)
+  B->>M: Aviso de nueva convocatoria
+  M-->>L: Correo
+
+  Note over C,L: Fase 2. El laborante responde
+  L->>B: Entra a la plataforma
+  B->>DB: Buscar convocatorias abiertas que calzan con su perfil
+  B-->>L: Convocatorias disponibles
+  L->>B: Acepta o rechaza
+  B->>DB: INSERT call_applications (aceptada o rechazada, hora actual)
+
+  Note over C,L: Fase 3. El coordinador selecciona
+  C->>B: Ver postulantes
+  B->>DB: Aceptadas ordenadas por hora de respuesta
+  C->>B: Confirmar seleccion
+  Note over B,DB: Una sola transaccion
+  B->>DB: Elegidos pasan a seleccionada
+  B->>DB: INSERT activity_staff por cada elegido (asistencia NULL)
+  B->>DB: Aceptadas restantes pasan a en_espera
+  B->>DB: Convocatoria pasa a cerrada
+
+  Note over C,L: Fase 4. Despues de la actividad
+  C->>B: Registrar asistencia
+  B->>DB: UPDATE activity_staff (asistio si o no, hora del registro)
+</pre>
+  </div>
+
+  <div class="phases">
+    <div class="phase">
+      <div class="num">1</div>
+      <div class="body">
+        <h3>Abrir la convocatoria</h3>
+        <ul>
+          <li>El coordinador crea la actividad y abre su convocatoria eligiendo carreras, facultades o nada.</li>
+          <li>Se crea <b>una</b> fila en <code>application_calls</code> con estado <span class="chip c-acept">abierta</span>.</li>
+          <li>Se crea una fila en <code>application_call_degrees</code> por cada carrera elegida. Si eligió una facultad, se guardan todas sus carreras. Si no eligió nada, no se crean filas y la convocatoria queda abierta a todas las carreras.</li>
+          <li>El backend calcula quiénes son elegibles <b>solo para enviar el correo</b>. Esa lista no se guarda.</li>
+        </ul>
+        <p class="note"><code>call_applications</code> sigue vacía. No hay filas “pendientes” por cada invitado.</p>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="num">2</div>
+      <div class="body">
+        <h3>El laborante entra y responde</h3>
+        <p>Al entrar, el backend le muestra las convocatorias que cumplen <b>todas</b> estas condiciones. Es la misma regla que se usó para el correo:</p>
+<div class="ops">laborante.staff_status = 'aprobado'
+convocatoria.call_status = 'abierta'
+sin filas en application_call_degrees  O  laborante.staff_id_degree está entre ellas
+el laborante aún no tiene fila en call_applications para esa convocatoria
+la actividad no choca con sus class_blocks (RN-01)</div>
+        <ul>
+          <li>Si acepta, se crea su fila en <code>call_applications</code> con <span class="chip c-acept">aceptada</span> y la hora actual en <code>application_responded_at</code>.</li>
+          <li>Si rechaza, se crea su fila con <span class="chip c-rech">rechazada</span>. Así la convocatoria deja de aparecerle y el coordinador sabe que dijo que no.</li>
+          <li>Mientras la convocatoria siga <span class="chip c-acept">abierta</span>, el laborante puede cambiar su respuesta. Se actualiza la misma fila y su <code>application_responded_at</code>, así que vuelve al final del orden de llegada.</li>
+          <li>Como la elegibilidad se calcula en el momento, un laborante aprobado <i>después</i> de abrirse la convocatoria también la ve.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="num">3</div>
+      <div class="body">
+        <h3>El coordinador selecciona y cierra</h3>
+        <ul>
+          <li>Ve las filas <span class="chip c-acept">aceptada</span> ordenadas por <code>application_responded_at</code> (primero en responder, primero en la lista).</li>
+          <li>Elige según sus criterios, sin obligación de respetar el orden, y confirma.</li>
+          <li>Al confirmar, en una sola transacción:</li>
+        </ul>
+<div class="ops">elegidos            aceptada → seleccionada   + INSERT en activity_staff (attended = NULL)
+no elegidos         aceptada → en_espera
+rechazadas          sin cambios
+convocatoria        abierta  → cerrada         (deja de mostrarse a los laborantes)</div>
+        <p class="note">La lista de espera son las filas <span class="chip c-esp">en_espera</span> de esa convocatoria, ordenadas por <code>application_responded_at</code>. La posición no se guarda: se calcula.</p>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="num">4</div>
+      <div class="body">
+        <h3>Después de la actividad: asistencia</h3>
+        <ul>
+          <li>El coordinador marca a cada participante en <code>activity_staff</code>: <code>act_staff_attended</code> pasa de <span class="chip c-null">NULL</span> a <span class="chip c-sel">true</span> o <span class="chip c-rech">false</span>, y se guarda la hora en <code>act_staff_attendance_at</code>.</li>
+          <li>Si un seleccionado se baja o no llega, el coordinador simplemente marca <code>act_staff_attended = false</code>. No hay un estado especial para las bajas, porque las convocatorias no tienen cupo: el coordinador decide cuánta gente lleva.</li>
+          <li>El informe de pago (RF-19) suma, por cada fila con <code>act_staff_attended = true</code>, <code>activities.activity_hourly_payment</code> multiplicado por las horas de la actividad (<code>activity_end_datetime − activity_start_datetime</code>).</li>
+        </ul>
+        <p class="note">El coordinador también puede agregar laborantes directamente a <code>activity_staff</code>, sin convocatoria. Esa fila no tiene una respuesta asociada en <code>call_applications</code>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Estados y transiciones</h2>
+  <div class="states">
+    <div class="diagram">
+      <h3 style="margin-bottom:8px">call_status</h3>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> abierta : el coordinador abre
+  abierta --> cerrada : confirma la seleccion
+  cerrada --> [*]
+</pre>
+    </div>
+    <div class="diagram">
+      <h3 style="margin-bottom:8px">act_staff_attended</h3>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> sin_registrar : es seleccionado
+  sin_registrar --> asistio : true
+  sin_registrar --> falto : false
+</pre>
+    </div>
+  </div>
+  <div class="diagram">
+    <h3 style="margin-bottom:8px">application_status</h3>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  [*] --> aceptada : el laborante acepta
+  [*] --> rechazada : el laborante rechaza
+  aceptada --> seleccionada : el coordinador lo elige
+  aceptada --> rechazada : cambia su respuesta
+  rechazada --> aceptada : cambia su respuesta
+  aceptada --> en_espera : no elegido al cerrar
+  en_espera --> seleccionada : el coordinador lo suma despues
+</pre>
+  </div>
+  <ul class="legend-list">
+    <li><span><span class="chip c-acept">aceptada</span></span><span>Respondió que sí. El coordinador aún no decide.</span></li>
+    <li><span><span class="chip c-rech">rechazada</span></span><span>Respondió que no. Puede cambiar a aceptada mientras la convocatoria siga abierta.</span></li>
+    <li><span><span class="chip c-sel">seleccionada</span></span><span>El coordinador lo eligió. Siempre tiene su fila en <code>activity_staff</code>.</span></li>
+    <li><span><span class="chip c-esp">en_espera</span></span><span>Aceptó, pero no fue elegido. El coordinador puede sumarlo después.</span></li>
+  </ul>
+</section>
+
+<section>
+  <h2>Ejemplo paso a paso</h2>
+  <p>Datos de ejemplo. Actividad <b>“Feria vocacional Liceo Pablo Neruda”</b>, viernes 13 nov 2026, 10:00–13:00, id de evento <span class="mono">7k2f9a</span>. El coordinador necesita 2 laborantes de <b>Ing. Civil Informática</b> (id 3) o <b>Psicología</b> (id 7).</p>
+  <div class="cast">
+    <div class="person"><b>Ana · staff 1</b><span>Informática, aprobado</span></div>
+    <div class="person"><b>Benjamín · staff 2</b><span>Psicología, aprobado</span></div>
+    <div class="person"><b>Carla · staff 3</b><span>Informática, aprobado</span></div>
+    <div class="person"><b>Diego · staff 4</b><span>Psicología, tiene clase el viernes 10:30</span></div>
+    <div class="person"><b>Eva · staff 5</b><span>Derecho, aprobado</span></div>
+    <div class="person"><b>Felipe · staff 6</b><span>Informática, aprobado</span></div>
+  </div>
+  <div class="rowkey"><span><i style="background:var(--row-new)"></i>fila nueva</span><span><i style="background:var(--row-chg)"></i>fila modificada</span></div>
+
+  <div class="step">
+    <h3>Paso 1 · Lunes 9:00, se abre la convocatoria</h3>
+    <div class="tbl-wrap"><div class="tbl-title">application_calls</div>
+      <table><tr><th>id_call</th><th>call_id_activity</th><th>call_status</th><th>call_created_at</th></tr>
+      <tr class="new"><td>1</td><td>7k2f9a</td><td><span class="chip c-acept">abierta</span></td><td>09 nov 09:00</td></tr></table></div>
+    <div class="tbl-wrap"><div class="tbl-title">application_call_degrees</div>
+      <table><tr><th>call_degree_id_call</th><th>call_degree_id_degree</th></tr>
+      <tr class="new"><td>1</td><td>3 · Informática</td></tr>
+      <tr class="new"><td>1</td><td>7 · Psicología</td></tr></table></div>
+    <div class="tbl-wrap"><div class="tbl-title">call_applications</div>
+      <table><tr><th>id_application</th><th>id_call</th><th>id_staff</th><th>status</th><th>responded_at</th></tr>
+      <tr class="empty"><td colspan="5">vacía</td></tr></table></div>
+    <p class="note">Llega correo a Ana, Benjamín, Carla y Felipe. Eva no lo recibe porque es de Derecho, y Diego tampoco porque tiene clase a esa hora (RN-01).</p>
+  </div>
+
+  <div class="step">
+    <h3>Paso 2 · Durante el día, responden</h3>
+    <div class="tbl-wrap"><div class="tbl-title">call_applications</div>
+      <table><tr><th>id_application</th><th>id_call</th><th>id_staff</th><th>status</th><th>responded_at</th></tr>
+      <tr class="new"><td>1</td><td>1</td><td>3 · Carla</td><td><span class="chip c-acept">aceptada</span></td><td>09 nov 09:12</td></tr>
+      <tr class="new"><td>2</td><td>1</td><td>1 · Ana</td><td><span class="chip c-acept">aceptada</span></td><td>09 nov 09:40</td></tr>
+      <tr class="new"><td>3</td><td>1</td><td>2 · Benjamín</td><td><span class="chip c-rech">rechazada</span></td><td>09 nov 10:05</td></tr>
+      <tr class="new"><td>4</td><td>1</td><td>6 · Felipe</td><td><span class="chip c-acept">aceptada</span></td><td>09 nov 11:30</td></tr></table></div>
+    <p class="note">Si Eva o Diego entran, la convocatoria no les aparece. Ana, Carla, Benjamín y Felipe ya respondieron: la ven entre sus respuestas y pueden cambiarla mientras siga abierta.</p>
+  </div>
+
+  <div class="step">
+    <h3>Paso 3 · Martes, el coordinador elige a Ana y Felipe y confirma</h3>
+    <div class="tbl-wrap"><div class="tbl-title">call_applications</div>
+      <table><tr><th>id_application</th><th>id_call</th><th>id_staff</th><th>status</th><th>responded_at</th></tr>
+      <tr class="chg"><td>1</td><td>1</td><td>3 · Carla</td><td><span class="chip c-esp">en_espera</span></td><td>09 nov 09:12</td></tr>
+      <tr class="chg"><td>2</td><td>1</td><td>1 · Ana</td><td><span class="chip c-sel">seleccionada</span></td><td>09 nov 09:40</td></tr>
+      <tr><td>3</td><td>1</td><td>2 · Benjamín</td><td><span class="chip c-rech">rechazada</span></td><td>09 nov 10:05</td></tr>
+      <tr class="chg"><td>4</td><td>1</td><td>6 · Felipe</td><td><span class="chip c-sel">seleccionada</span></td><td>09 nov 11:30</td></tr></table></div>
+    <div class="tbl-wrap"><div class="tbl-title">activity_staff</div>
+      <table><tr><th>id_activity_staff</th><th>id_activity</th><th>id_staff</th><th>attended</th><th>assigned_at</th><th>attendance_at</th></tr>
+      <tr class="new"><td>1</td><td>7k2f9a</td><td>1 · Ana</td><td><span class="chip c-null">NULL</span></td><td>10 nov 08:30</td><td>NULL</td></tr>
+      <tr class="new"><td>2</td><td>7k2f9a</td><td>6 · Felipe</td><td><span class="chip c-null">NULL</span></td><td>10 nov 08:30</td><td>NULL</td></tr></table></div>
+    <div class="tbl-wrap"><div class="tbl-title">application_calls</div>
+      <table><tr><th>id_call</th><th>call_id_activity</th><th>call_status</th><th>call_created_at</th></tr>
+      <tr class="chg"><td>1</td><td>7k2f9a</td><td><span class="chip c-rech">cerrada</span></td><td>09 nov 09:00</td></tr></table></div>
+    <p class="note">Carla respondió primero, pero el coordinador eligió a otros. Queda primera en la lista de espera.</p>
+  </div>
+
+  <div class="step">
+    <h3>Paso 4 · Viernes 13:30, se registra la asistencia</h3>
+    <div class="tbl-wrap"><div class="tbl-title">activity_staff</div>
+      <table><tr><th>id_activity_staff</th><th>id_activity</th><th>id_staff</th><th>attended</th><th>assigned_at</th><th>attendance_at</th></tr>
+      <tr class="chg"><td>1</td><td>7k2f9a</td><td>1 · Ana</td><td><span class="chip c-sel">true</span></td><td>10 nov 08:30</td><td>13 nov 13:30</td></tr>
+      <tr class="chg"><td>2</td><td>7k2f9a</td><td>6 · Felipe</td><td><span class="chip c-rech">false</span></td><td>10 nov 08:30</td><td>13 nov 13:30</td></tr></table></div>
+    <p class="note">En el informe mensual, a Ana se le paga esta actividad y a Felipe no.</p>
+  </div>
+</section>
+
+<section class="map">
+  <h2>Qué cambia respecto del documento actual</h2>
+  <div class="tbl-wrap">
+    <table>
+      <tr><th>Documento actual</th><th>Propuesta</th><th>Por qué</th></tr>
+      <tr><td>application_call</td><td>application_calls + call_status</td><td>Plural como el resto. El estado impide postular después de cerrar.</td></tr>
+      <tr><td>faculty_filter, degree_filter (listas)</td><td>application_call_degrees</td><td>Una lista de ids no tiene integridad referencial.</td></tr>
+      <tr><td>application_attend</td><td>call_applications</td><td>Guarda respuestas, no solo la lista de espera.</td></tr>
+      <tr><td>approved BOOLEAN</td><td>application_status ENUM</td><td>Un booleano no alcanza para 4 estados.</td></tr>
+      <tr><td>attend_date DATE</td><td>application_responded_at TIMESTAMPTZ</td><td>Con fecha sola, dos respuestas del mismo día empatan.</td></tr>
+      <tr><td>activity_staff: PK ambigua, staff_attended DEFAULT FALSE</td><td>PK sustituta + UNIQUE, attended NULL</td><td>Distingue “faltó” de “sin registrar”.</td></tr>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>Decisiones tomadas</h2>
+  <ol class="open">
+    <li><b>El laborante puede cambiar su respuesta</b> mientras la convocatoria esté abierta. Es un UPDATE de la misma fila, que también actualiza <code>application_responded_at</code>.</li>
+    <li><b>Las bajas no tienen un estado propio.</b> Si un seleccionado no participa, el coordinador marca <code>act_staff_attended = false</code>. Las convocatorias no tienen cupo: el coordinador decide cuánta gente lleva.</li>
+    <li><b>Se puede asignar a un laborante sin convocatoria.</b> Se crea su fila en <code>activity_staff</code> sin respuesta asociada (sirve para RF-06 y para invitaciones directas).</li>
+  </ol>
+  <p class="caption">Ninguna de estas decisiones cambia las tablas. Solo aclaran reglas que se validan en el servicio.</p>
+</section>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default",
+  });
+</script>
+</body>
+</html>
